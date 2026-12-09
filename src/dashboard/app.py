@@ -1,0 +1,33 @@
+"""Unified HHM Dashboard — Workstream 1 (Availability) & Workstream 5 (Customer Behaviour).
+
+Run from the repository root:
+    streamlit run src/dashboard/app.py
+"""
+import sys
+from pathlib import Path
+
+import streamlit as st
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from src.dashboard import ws1, ws5
+from src.pipeline.paths import resolve_cleaned_dir
+
+CLEANED_DIR = resolve_cleaned_dir(ROOT)
+
+st.set_page_config(page_title="HHM – Opérations & Clients", layout="wide")
+
+if not ws1.has_exports(CLEANED_DIR) and not ws5.has_exports(CLEANED_DIR):
+    st.error(f"Fichiers introuvables dans {CLEANED_DIR}. Lance d'abord Dagster (`dagster dev -m src.pipeline.definitions`) ou les notebooks.")
+    st.stop()
+
+st.title("Happy Hours Market – Disponibilité & Comportement Client")
+
+ws1_state = ws1.render_sidebar_ws1(CLEANED_DIR)
+ws5_state = ws5.render_sidebar_ws5(CLEANED_DIR)
+
+onglets = st.tabs(ws1.WS1_TAB_LABELS + ws5.WS5_TAB_LABELS)
+ws1.render_ws1_tabs(onglets[:4], ws1_state)
+ws5.render_ws5_tabs(onglets[4:], ws5_state)

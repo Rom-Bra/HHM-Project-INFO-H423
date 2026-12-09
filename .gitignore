@@ -1,6 +1,5 @@
-@"
 Data/
 __pycache__/
 .venv/
 .ipynb_checkpoints/
-"@ | Out-File -Encoding utf8 .gitignore
+.idea/
