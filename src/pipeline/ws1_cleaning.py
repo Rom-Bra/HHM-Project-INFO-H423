@@ -7,6 +7,10 @@
     nettoyer_ref(ref, propre)               -> ref_propre (une ligne par EAN : catégorie complétée, le reste signalé)
     construire_qualite(brut, propre, calendrier, r3, ref_propre) -> dictionnaire enregistré dans qualite.json
 """
+from __future__ import annotations
+
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 
@@ -23,6 +27,21 @@ SEUIL_EXTREME = 0.999   # flag_extreme : les 0,1 % de stocks de début les plus 
 DDM_JOURS_MAX = 90      # flag_ddm_suspecte : DDM dépassée de plus de 90 jours
 QUANTITE_REF_MAX = {"kg": 50, "l": 50, "g": 50_000, "ml": 50_000, "cl": 5_000, "piece": 1_000}
 QUANTITE_REF_MAX_DEFAUT = 50
+
+SNAPSHOT_REQUIRED_COLS: list[str] = [
+    "snapshot_date",
+    "expiry_date",
+    "category",
+    "quantity_sold",
+    "quantity_put_on_sale_start_of_day",
+    "quantity_end_sales",
+    "sku",
+    "shop_branch",
+    "date_type",
+    "ean_code",
+    "product_name",
+]
+
 
 # ------------------------------------------------------------------ 1) nettoyage
 def nettoyer(brut: pd.DataFrame) -> pd.DataFrame:
@@ -177,15 +196,14 @@ def nettoyer_ref(ref: pd.DataFrame, propre: pd.DataFrame) -> pd.DataFrame:
                       .drop_duplicates("ean_code").set_index("ean_code")["category"])
     r["categorie_completee"] = r["main_category"].isna() & r["ean_code"].isin(cat_snap.index)
     r["main_category"] = r["main_category"].fillna(r["ean_code"].map(cat_snap))
-    r["main_category"] = r["main_category"].replace(CORRECTIONS_CATEGORIES) 
+    r["main_category"] = r["main_category"].replace(CORRECTIONS_CATEGORIES)
 
     # unit / unit_quantity vides : laissés vides (on ne peut pas inventer un poids)
     r["flag_unite_manquante"] = r["unit"].isna() | r["unit_quantity"].isna()
 
     # Quantités absurdes (ex. 4 474 kg) : valeur GARDÉE telle quelle, seulement signalée
-    seuil = r["unit"].map(QUANTITE_REF_MAX).fillna(QUANTITE_REF_MAX_DEFAUT)   # Seuil que l'on adapte à l'unité 
+    seuil = r["unit"].map(QUANTITE_REF_MAX).fillna(QUANTITE_REF_MAX_DEFAUT)   # Seuil que l'on adapte à l'unité
     r["flag_quantite_extreme"] = r["unit_quantity"] > seuil
-
 
     # bio vide : laissé vide (vide ≠ « pas bio »)
     r["flag_bio_inconnu"] = r["bio"].isna()
@@ -198,11 +216,13 @@ def nettoyer_ref(ref: pd.DataFrame, propre: pd.DataFrame) -> pd.DataFrame:
 def problemes_ref(ref_propre: pd.DataFrame, propre: pd.DataFrame) -> list:
     """Lignes de l'onglet Qualité pour product_reference : nb d'EAN concernés et leur part des ventes."""
     ventes = propre.assign(ean_code=propre["ean_code"].astype(str)).groupby("ean_code")["ventes"].sum()
+
     def ligne(nom, masque, traitement):
         eans = ref_propre.loc[masque, "ean_code"]
         part = ventes.reindex(eans).sum() / ventes.sum() if ventes.sum() else 0
         return {"probleme": f"Réf. produit : {nom}", "lignes": int(masque.sum()),
                 "traitement": f"{traitement} ({part:.1%} des ventes)"}
+
     return [
         ligne("catégorie vide (EAN)", ref_propre["categorie_completee"], "Complété avec les snapshots"),
         ligne("unité ou quantité vide (EAN)", ref_propre["flag_unite_manquante"], "Laissé vide + signalé"),
@@ -221,3 +241,41 @@ def variantes_de_categorie(propre: pd.DataFrame) -> dict:
                .str.replace(r"[^\w&]", "", regex=True))
     groupes = noms.groupby(cle).agg(list)
     return {k: v for k, v in groupes.items() if len(v) > 1}
+
+
+# ------------------------------------------------------------------ 8) bridge pour workstreams aval (WS5)
+def load_ws1_downstream_inputs(
+    cleaned_dir: str | Path,
+    snapshots_path: str | Path | None = None,
+    ref_path: str | Path | None = None,
+) -> tuple[pd.DataFrame, pd.DataFrame, str]:
+    """Return `(dispo_categories, ref_propre, source_label)` from WS1 exports or WS1 functions."""
+    cleaned = Path(cleaned_dir)
+    dispo_path = cleaned / "dispo.parquet"
+    ref_propre_path = cleaned / "ref_propre.parquet"
+
+    if dispo_path.exists() and ref_propre_path.exists():
+        dispo_cats = (
+            pd.read_parquet(dispo_path, columns=["ean_code", "product_name", "category"])
+            .assign(ean_code=lambda df_: df_["ean_code"].astype(str).str.strip())
+            .drop_duplicates(subset=["ean_code"])
+            .reset_index(drop=True)
+        )
+        ref_propre = pd.read_parquet(ref_propre_path)
+        ref_propre["ean_code"] = ref_propre["ean_code"].astype(str).str.strip()
+        return dispo_cats, ref_propre, "dispo.parquet + ref_propre.parquet (WS1 exports)"
+
+    if snapshots_path is None or ref_path is None:
+        raise FileNotFoundError(
+            "WS1 exports (`dispo.parquet`, `ref_propre.parquet`) missing and raw paths not provided."
+        )
+
+    propre = nettoyer(pd.read_parquet(snapshots_path, columns=SNAPSHOT_REQUIRED_COLS))
+    propre["ean_code"] = propre["ean_code"].astype(str).str.strip()
+    dispo_cats = (
+        propre[["ean_code", "product_name", "category"]]
+        .drop_duplicates(subset=["ean_code"])
+        .reset_index(drop=True)
+    )
+    ref_propre = nettoyer_ref(pd.read_parquet(ref_path), propre)
+    return dispo_cats, ref_propre, "ws1_cleaning.nettoyer() + nettoyer_ref() (WS1)"
