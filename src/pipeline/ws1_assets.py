@@ -8,14 +8,16 @@ from dagster import AssetExecutionContext
 import pandas as pd
 
 from src.pipeline.paths import (
+    CUSTOMER_ORDERS_FILENAME,
     PICKUP_ORDERS_FILENAME,
     PRODUCT_REF_FILENAME,
     ROOT,
     SNAPSHOTS_FILENAME,
     resolve_raw_dir,
 )
-from src.pipeline.ws1_cleaning import (
+from src.pipeline.ws1 import (
     chiffres_pickup,
+    clean_customer_orders,
     comparer_pickup,
     construire_calendrier,
     construire_dispo,
@@ -31,6 +33,7 @@ CLEANED_DIR = ROOT / "Data" / "Cleaned data"
 FICHIER_SNAPSHOTS = RAW_DIR / SNAPSHOTS_FILENAME
 FICHIER_PICKUP = RAW_DIR / PICKUP_ORDERS_FILENAME
 FICHIER_REF = RAW_DIR / PRODUCT_REF_FILENAME
+FICHIER_CUSTOMER_ORDERS = RAW_DIR / CUSTOMER_ORDERS_FILENAME
 
 GROUP_WS1 = "workstream1"
 
@@ -219,15 +222,49 @@ def dernier_jour_complet(calendrier: pd.DataFrame) -> dg.AssetCheckResult:
     )
 
 
+@dg.asset(group_name=GROUP_WS1, description="Commandes clients brutes (échantillon 1 000 clients).")
+def raw_customer_orders(context: AssetExecutionContext) -> pd.DataFrame:
+    df = pd.read_parquet(FICHIER_CUSTOMER_ORDERS)
+    context.add_output_metadata({
+        "rows": len(df),
+        "customers": int(df["user_id"].nunique()),
+        "file": str(FICHIER_CUSTOMER_ORDERS),
+    })
+    return df
+
+
+@dg.asset(
+    group_name=GROUP_WS1,
+    description="Commandes clients nettoyées une seule fois dans WS1 (libellés canoniques + flags partagés pour WS5 et WS6).",
+)
+def clean_orders(
+    context: AssetExecutionContext,
+    raw_customer_orders: pd.DataFrame,
+    ref_propre: pd.DataFrame,
+    dispo: pd.DataFrame,
+) -> pd.DataFrame:
+    ws1_cats = dispo[["ean_code", "product_name", "category"]].drop_duplicates("ean_code")
+    df = clean_customer_orders(raw_customer_orders, ref_propre, ws1_categories=ws1_cats)
+    flag_cols = [c for c in df.columns if c.startswith("flag_")]
+    context.add_output_metadata({
+        "rows": len(df),
+        "date_range": f"{df['order_date'].min().date()} -> {df['order_date'].max().date()}",
+        "flags": dg.MetadataValue.json({c: int(df[c].sum()) for c in flag_cols}),
+    })
+    return df
+
+
 WS1_ASSETS = [
     snapshots_bruts,
     commandes_pickup,
     reference_brute,
+    raw_customer_orders,
     propre,
     dispo,
     calendrier,
     validation_pickup,
     ref_propre,
+    clean_orders,
     qualite,
 ]
 

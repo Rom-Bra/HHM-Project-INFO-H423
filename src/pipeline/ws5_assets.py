@@ -1,10 +1,9 @@
 """Dagster assets and checks for Workstream 5 (Customer Behaviour).
 
 Lineage:
-    [WS1: dispo, ref_propre] + raw_customer_orders -> clean_orders
-      -> customer_features -> customer_segments -> churn_* / fpgrowth_rules (segment -> concept)
-    clean_orders + [WS6: regles_ws6] + [WS1: dispo] -> next_purchase_predictions
-    clean_orders + [WS1: commandes_pickup] + customer_segments -> pickup_points_summary
+    [WS1: clean_orders, dispo] -> customer_features -> customer_segments -> churn_* / fpgrowth_rules (segment -> concept)
+    [WS1: clean_orders, dispo] + [WS6: regles_ws6] -> next_purchase_predictions
+    [WS1: clean_orders, commandes_pickup] + customer_segments -> pickup_points_summary
       -> ws5_exports (writes Data/Cleaned data/ws5_*.parquet + ws5_meta.json)
 """
 
@@ -14,7 +13,7 @@ import dagster as dg
 from dagster import AssetExecutionContext
 import pandas as pd
 
-from src.pipeline.paths import CUSTOMER_ORDERS_FILENAME, ROOT, resolve_raw_dir
+from src.pipeline.paths import ROOT
 from src.pipeline.ws5 import (
     ChurnBenchmarkResult,
     NextPurchaseEvalResult,
@@ -24,7 +23,6 @@ from src.pipeline.ws5 import (
     build_customer_features,
     build_marketing_table,
     build_transaction_baskets,
-    clean_customer_orders,
     compute_concept_availability,
     evaluate_kmeans_k,
     evaluate_next_purchase,
@@ -37,9 +35,7 @@ from src.pipeline.ws5 import (
     train_and_evaluate_churn,
 )
 
-RAW_DIR = resolve_raw_dir(ROOT)
 CLEANED_DIR = ROOT / "Data" / "Cleaned data"
-CUSTOMER_ORDERS_FILE = RAW_DIR / CUSTOMER_ORDERS_FILENAME
 
 GROUP_WS5 = "workstream5"
 
@@ -52,38 +48,6 @@ class SegmentationArtifact:
 
 def _md_table(df: pd.DataFrame) -> dg.MetadataValue:
     return dg.MetadataValue.md("```\n" + df.to_string() + "\n```")
-
-
-@dg.asset(group_name=GROUP_WS5, description="Raw 1,000-customer basket lines (`customer_orders`).")
-def raw_customer_orders(context: AssetExecutionContext) -> pd.DataFrame:
-    df = pd.read_parquet(CUSTOMER_ORDERS_FILE)
-    context.add_output_metadata({
-        "rows": len(df),
-        "customers": int(df["user_id"].nunique()),
-        "file": str(CUSTOMER_ORDERS_FILE),
-    })
-    return df
-
-
-@dg.asset(
-    group_name=GROUP_WS5,
-    description="Cleaned `customer_orders` consuming WS1 `dispo` categories and `ref_propre` directly.",
-)
-def clean_orders(
-    context: AssetExecutionContext,
-    raw_customer_orders: pd.DataFrame,
-    ref_propre: pd.DataFrame,
-    dispo: pd.DataFrame,
-) -> pd.DataFrame:
-    ws1_cats = dispo[["ean_code", "product_name", "category"]].drop_duplicates("ean_code")
-    df = clean_customer_orders(raw_customer_orders, ref_propre, ws1_categories=ws1_cats)
-    flag_cols = [c for c in df.columns if c.startswith("flag_")]
-    context.add_output_metadata({
-        "rows": len(df),
-        "date_range": f"{df['order_date'].min().date()} -> {df['order_date'].max().date()}",
-        "flags": dg.MetadataValue.json({c: int(df[c].sum()) for c in flag_cols}),
-    })
-    return df
 
 
 @dg.asset(group_name=GROUP_WS5, description="User-level RFM, cadence, entropy, and moving churn window.")
@@ -266,8 +230,6 @@ def ws5_pickup_coverage_consistent(pickup_points_summary: pd.DataFrame) -> dg.As
 
 
 WS5_ASSETS = [
-    raw_customer_orders,
-    clean_orders,
     customer_features,
     customer_segments,
     churn_coherence_backtest,

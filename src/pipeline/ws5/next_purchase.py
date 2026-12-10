@@ -9,7 +9,7 @@ import pandas as pd
 from mlxtend.frequent_patterns import association_rules, fpgrowth
 from sklearn.ensemble import RandomForestClassifier
 
-from ..ws6.regles import unifier
+from ..ws1 import unifier
 
 NEXT_ITEM_FEAT_COLS: list[str] = [
     "cnt_orders",
@@ -38,7 +38,10 @@ def build_transaction_baskets(
     """Create boolean basket × item matrix (optionally enriched with customer segment tags) for FP-Growth."""
     work = orders_clean[["order_id", "user_id", level]].copy()
     if normalize_items:
-        work[level] = unifier(work[level])
+        if level == "product_concept_clean" and "product_concept_canon" in orders_clean.columns:
+            work[level] = orders_clean["product_concept_canon"]
+        else:
+            work[level] = unifier(work[level])
         work = work.dropna(subset=[level])
 
     top_items = work[level].value_counts().head(top_n).index.tolist()
@@ -331,8 +334,13 @@ def compute_concept_availability(
     if dispo.empty or not req_cols.issubset(dispo.columns):
         return pd.DataFrame(columns=["concept", "avail_obs", "in_stock_rate", "stock_insuffisant_share", "availability_status"])
 
-    ean_map = orders_clean[["ean_code", "product_concept_clean"]].drop_duplicates().copy()
-    ean_map["concept"] = unifier(ean_map["product_concept_clean"])
+    if "product_concept_canon" in orders_clean.columns:
+        ean_map = orders_clean[["ean_code", "product_concept_canon"]].drop_duplicates().rename(
+            columns={"product_concept_canon": "concept"}
+        )
+    else:
+        ean_map = orders_clean[["ean_code", "product_concept_clean"]].drop_duplicates().copy()
+        ean_map["concept"] = unifier(ean_map["product_concept_clean"])
     ean_map = ean_map.dropna(subset=["concept"])[["ean_code", "concept"]].drop_duplicates("ean_code")
 
     max_dt = pd.to_datetime(dispo["snapshot_date"]).max()
@@ -382,7 +390,10 @@ def predict_current_next_purchases(
     work = orders_clean.copy()
     use_ws6 = regles_ws6 is not None and not regles_ws6.empty
     if use_ws6:
-        work[level] = unifier(work[level])
+        if level == "product_concept_clean" and "product_concept_canon" in work.columns:
+            work[level] = work["product_concept_canon"]
+        else:
+            work[level] = unifier(work[level])
         work = work.dropna(subset=[level])
 
     max_date = work["order_date"].max()

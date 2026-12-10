@@ -1,7 +1,7 @@
 """Dagster assets and checks for Workstream 6 (Produits achetés ensemble).
 
 Lineage:
-    [WS5: clean_orders] -> lignes_ws6 -> paniers_ws6 -> regles_ws6 -> niveaux_ws6
+    [WS1: clean_orders] -> lignes_ws6 -> paniers_ws6 -> regles_ws6 -> niveaux_ws6
                                     \\-> suspects_ws6          paniers_ws6 -> stabilite_ws6
       -> ws6_exports (écrit Data/Cleaned data/ws6_*.parquet + ws6_meta.json)
 """
