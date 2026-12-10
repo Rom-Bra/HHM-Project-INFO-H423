@@ -7,10 +7,10 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-WS6_TAB_LABELS = ["🛒 Achetés ensemble"]
+WS6_TAB_LABELS = [" Achetés ensemble"]
 WS6_ABSENT_MSG = (
     "Workstream 6 : lance le job `ws6_produits_ensemble` dans Dagster pour créer "
-    "`ws6_regles.parquet`, `ws6_niveaux.parquet`, `ws6_suspects.parquet`, `ws6_stabilite.parquet` et `ws6_meta.json`."
+    "`ws6_regles.parquet`, `ws6_niveaux.parquet`, `ws6_suspects.parquet` et `ws6_meta.json`."
 )
 NOMS_NIVEAUX = {"produit": "Produit (nom)", "concept": "Concept", "categorie": "Catégorie"}
 
@@ -23,7 +23,7 @@ def has_exports(data_dir: Path) -> bool:
 def load_ws6(data_dir: Path):
     lire = lambda f: pd.read_parquet(data_dir / f)
     meta = json.loads((data_dir / "ws6_meta.json").read_text(encoding="utf-8"))
-    return lire("ws6_regles.parquet"), lire("ws6_niveaux.parquet"), lire("ws6_suspects.parquet"), lire("ws6_stabilite.parquet"), meta
+    return lire("ws6_regles.parquet"), lire("ws6_niveaux.parquet"), lire("ws6_suspects.parquet"), meta
 
 
 def _une_ligne_par_paire(r: pd.DataFrame) -> pd.DataFrame:
@@ -33,7 +33,7 @@ def _une_ligne_par_paire(r: pd.DataFrame) -> pd.DataFrame:
 
 
 def _render_regles(state: dict) -> None:
-    regles, niveaux, suspects, stabilite, meta = state["regles"], state["niveaux"], state["suspects"], state["stabilite"], state["meta"]
+    regles, niveaux, suspects, meta = state["regles"], state["niveaux"], state["suspects"], state["meta"]
 
     st.subheader("Quels produits sont achetés ensemble ?")
     st.caption(
@@ -70,8 +70,8 @@ def _render_regles(state: dict) -> None:
         r = r[r["statut_concept"].isin(statuts_sel)]
 
     f = r[(r["lift"] >= lift_min) & (r["confiance"] >= conf_min) & r["type"].isin(types_sel)]
-    # Classées par confiance puis nb de clients : les lifts énormes viennent de produits rares
-    f = _une_ligne_par_paire(f).sort_values(["confiance", "n_clients"], ascending=False).head(30)
+    # Classées par nb de clients puis confiance : le classement le plus stable dans le temps (test du notebook)
+    f = _une_ligne_par_paire(f).sort_values(["n_clients", "confiance"], ascending=False).head(30)
     if f.empty:
         st.info("Aucune règle avec ces filtres.")
     else:
@@ -87,11 +87,11 @@ def _render_regles(state: dict) -> None:
         f = f.assign(regle=f["libelle_A"].astype(str) + " → " + f["libelle_B"].astype(str))
         st.altair_chart(
             alt.Chart(f.head(15)).mark_bar().encode(
-                x=alt.X("confiance:Q", title="Confiance", axis=alt.Axis(format="%")), y=alt.Y("regle:N", sort="-x", title=None),
+                x=alt.X("confiance:Q", title="Confiance", axis=alt.Axis(format="%")), y=alt.Y("regle:N", sort=alt.EncodingSortField("n_clients", order="descending"), title=None),
                 tooltip=["regle", alt.Tooltip("confiance:Q", format=".0%"), "n_AB", "n_clients", alt.Tooltip("lift:Q", format=".2f")]),
             width="stretch")
 
-    # 3) Recherche : que proposer à côté de… ?
+    # 3) Recherche : que proposer à côté de
     st.markdown("**3. Que montrer à côté de… ?**")
     choix = sorted(r["libelle_A"].dropna().astype(str).unique())
     if choix:
@@ -103,13 +103,9 @@ def _render_regles(state: dict) -> None:
                      hide_index=True, width="stretch")
 
     # 4) Robustesse
-    with st.expander("Robustesse : lignes suspectes et stabilité dans le temps"):
-        st.markdown("*Règles fortes avec / sans lignes suspectes (DLC dépassée, DDM > 90 j, quantité aberrante, date incohérente)*")
+    with st.expander("Robustesse : règles avec et sans lignes suspectes"):
+        st.markdown("*Règles fortes avec / sans lignes suspectes (DLC dépassée, DDM > 90 j, quantité aberrante, nom incohérent, date incohérente)*")
         st.dataframe(suspects.round(1), hide_index=True, width="stretch")
-        if len(stabilite):
-            st.markdown(f"*Niveau {meta['niveau_stabilite']} : {stabilite['stable'].mean():.0%} des meilleures règles (par confiance) "
-                        f"de la période 1 gardent un lift > 1 en période 2*")
-            st.dataframe(stabilite.drop(columns="coupure").round(2), hide_index=True, width="stretch")
 
     st.download_button("Télécharger toutes les règles (CSV)", regles.to_csv(index=False).encode("utf-8-sig"),
                        "ws6_regles.csv", "text/csv", key="ws6_dl")
@@ -118,8 +114,8 @@ def _render_regles(state: dict) -> None:
 def load_state_ws6(data_dir: Path) -> dict | None:
     if not has_exports(data_dir):
         return None
-    regles, niveaux, suspects, stabilite, meta = load_ws6(data_dir)
-    return {"regles": regles, "niveaux": niveaux, "suspects": suspects, "stabilite": stabilite, "meta": meta}
+    regles, niveaux, suspects, meta = load_ws6(data_dir)
+    return {"regles": regles, "niveaux": niveaux, "suspects": suspects, "meta": meta}
 
 
 def render_ws6_tabs(tabs: list, state: dict | None) -> None:

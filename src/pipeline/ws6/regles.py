@@ -9,11 +9,11 @@ Entrée : `clean_orders` du WS5 (commandes déjà jointes à `ref_propre` et aux
     toutes_les_regles(paniers)                 -> règles des 3 niveaux, enrichies (noms, complément, statut concept)
     comparer_niveaux(paniers, regles)          -> tableau « à quel niveau les règles sont-elles les plus nettes ? »
     comparer_suspects(lignes)                  -> règles fortes avec / sans lignes suspectes
-    stabilite_temps(paniers, niveau)           -> top règles de la période 1 revues en période 2
 """
 
 from __future__ import annotations
 
+import difflib
 import re
 import unicodedata
 
@@ -27,6 +27,8 @@ MIN_CLIENTS = 10                                           # nb minimum de clien
 LIFT_FORT = 1.5                                            # règle forte : lift >= 1,5 ...
 CONF_MIN = 0.10                                            # ... et confiance >= 10 %
 VALEURS_INCONNUES = {"unknown", "Unknown", ""}             # valeurs « bouche-trou » de clean_orders
+SEUIL_NOM = 0.3                    # nom commande vs snapshot : ressemblance < 30 % = nom incohérent
+TRI = ["n_clients", "confiance"]   # classement des règles affichées
 DDM_JOURS_MAX = 90                                         # comme le WS1 : DDM dépassée de plus de 90 jours
 SEUIL_EXTREME = 0.999                                      # comme le WS1 : 99,9e centile par catégorie
 
@@ -52,13 +54,41 @@ def unifier(s: pd.Series) -> pd.Series:
     return k.map(plus_frequente)
 
 
-def preparer_lignes(clean_orders: pd.DataFrame) -> pd.DataFrame:
-    """Ajoute les 3 niveaux et les flags propres au WS6. Ne supprime aucune ligne."""
+def code_interne(x) -> bool:
+    """Code interne : 000…/111…, longueur non standard, lettres, ou préfixe 2 (produits pesés, code magasin
+    souvent réutilisé pour des produits différents). Pour ces codes on garde le nom de la ligne."""
+    x = str(x)
+    return ((len(x) >= 8 and len(set(x)) == 1) or not x.isdigit() or len(x) not in (8, 12, 13, 14)
+            or (len(x) in (12, 13) and x.startswith("2")))
+
+
+def preparer_lignes(clean_orders: pd.DataFrame, nom_snapshots: pd.Series | None = None) -> pd.DataFrame:
+    """Ajoute les 3 niveaux et les flags propres au WS6. Ne supprime aucune ligne.
+
+    nom_snapshots : Series ean_code -> product_name tirée de dispo (WS1). Un EAN y a un seul nom,
+    alors que les commandes ont des variantes d'écriture pour un même EAN.
+    """
     d = clean_orders.copy()
-    # Niveau produit : le NOM normalisé, pas l'EAN. Un EAN a toujours un seul nom, mais un même produit
-    # pesé (steak tartare, cabillaud…) a souvent plusieurs EAN (poids/prix codé dedans) : on les regroupe.
-    # Les EAN invalides (vrac, codes internes) sont gardés : ils désignent bien un seul produit.
-    d["produit"] = unifier(d["product_name"])
+    if nom_snapshots is None:
+        nom_snapshots = pd.Series(dtype="object")
+    # Niveau produit : le NOM, pas l'EAN.
+    # 1) nom des snapshots ; 2) sinon nom le plus fréquent de l'EAN dans les commandes ;
+    # 3) codes internes (000…, préfixe 2, non standard : réutilisés pour des produits différents) : nom de la ligne ;
+    # 4) unifier rapproche les écritures proches entre EAN différents (produits pesés à plusieurs EAN).
+    ean = d["ean_code"].astype(str)
+    ean_partage = ean.map(code_interne)
+    nom_cmd_par_ean = (d.loc[~ean_partage, ["ean_code", "product_name"]].dropna().value_counts()
+                         .reset_index().drop_duplicates("ean_code").set_index("ean_code")["product_name"])
+    nom_choisi = d["ean_code"].map(nom_snapshots).fillna(d["ean_code"].map(nom_cmd_par_ean))
+    d["source_nom"] = np.select([ean_partage, d["ean_code"].map(nom_snapshots).notna()],
+                                ["ligne (code interne)", "snapshots"], default="commandes")
+    d["produit"] = unifier(d["product_name"].where(ean_partage, nom_choisi.fillna(d["product_name"])))
+    # Nom incohérent : nom de la commande très différent du nom du snapshot pour le même EAN -> produit incertain
+    nom_snap = d["ean_code"].map(nom_snapshots)
+    paires = pd.DataFrame({"a": d["product_name"], "b": nom_snap})[~ean_partage & nom_snap.notna()].drop_duplicates()
+    ress = {(a, b): difflib.SequenceMatcher(None, _cle(a), _cle(b)).ratio() for a, b in zip(paires["a"], paires["b"])}
+    d["ressemblance_nom"] = [ress.get((a, b), np.nan) for a, b in zip(d["product_name"], nom_snap)]
+    d["flag_nom_incoherent"] = d["ressemblance_nom"] < SEUIL_NOM
     d["concept"] = unifier(d["product_concept_clean"])
     d["categorie"] = unifier(d["category"])
     # Flags WS6
@@ -71,13 +101,13 @@ def preparer_lignes(clean_orders: pd.DataFrame) -> pd.DataFrame:
     seuil_q = d.groupby("categorie")["quantity"].transform(lambda q: q.quantile(SEUIL_EXTREME))
     d["flag_quantite_aberrante"] = d["quantity"] > seuil_q
     d["flag_suspect_ws6"] = (d["flag_expired_dlc"] | d["flag_ddm_depassee"] | d["flag_quantite_aberrante"]
-                             | d["flag_date_incoherente"])
+                             | d["flag_date_incoherente"] | d["flag_nom_incoherent"])
     return d
 
 
 def construire_paniers(lignes: pd.DataFrame, exclure_suspects: bool = False) -> pd.DataFrame:
     """Lignes qui comptent comme un achat. Version prudente : sans lignes suspectes
-    (DLC dépassée, DDM > 90 j, quantité aberrante, commande à date incohérente)."""
+    (DLC dépassée, DDM > 90 j, quantité aberrante, nom incohérent, commande à date incohérente)."""
     p = lignes[~lignes["flag_quantite_nulle"]]
     if exclure_suspects:
         p = p[~p["flag_suspect_ws6"]]
@@ -121,9 +151,9 @@ def est_forte(r: pd.DataFrame) -> pd.Series:
 
 
 def meilleures(r: pd.DataFrame, n: int = 20) -> pd.DataFrame:
-    """Les n meilleures règles fortes, classées par CONFIANCE puis nb de clients (pas par lift :
-    les lifts énormes viennent de produits rares, disponibles quelques jours seulement)."""
-    return r[est_forte(r)].sort_values(["confiance", "n_clients"], ascending=False).head(n)
+    """Les n meilleures règles fortes, classées par NOMBRE DE CLIENTS puis confiance.
+    Les règles qui concernent le plus de clients sont les plus utiles au PM."""
+    return r[est_forte(r)].sort_values(TRI, ascending=False).head(n)
 
 
 def toutes_les_regles(paniers: pd.DataFrame) -> pd.DataFrame:
@@ -208,16 +238,3 @@ def comparer_suspects(lignes: pd.DataFrame) -> pd.DataFrame:
                     "lignes_retirees": int(len(p_avec) - len(p_sans)),
                     "commandes_retirees": int(p_avec["order_id"].nunique() - p_sans["order_id"].nunique())})
     return pd.DataFrame(res)
-
-
-def stabilite_temps(paniers: pd.DataFrame, niveau: str = "concept", top: int = 30) -> pd.DataFrame:
-    """Meilleures règles (par confiance) de la 1re moitié de la période, revues dans la 2e (seuils divisés par 2)."""
-    coupure = paniers["order_date"].median()
-    kw = dict(min_paniers=SEUILS[niveau] // 2, min_clients=MIN_CLIENTS // 2)
-    r1 = calculer_regles(paniers[paniers["order_date"] < coupure], niveau, **kw)
-    r2 = calculer_regles(paniers[paniers["order_date"] >= coupure], niveau, **kw)
-    t1 = meilleures(r1, top)
-    s = t1.merge(r2, on=["A", "B"], how="left", suffixes=("_p1", "_p2"))
-    s["stable"] = s["lift_p2"] > 1
-    s["coupure"] = coupure
-    return s[["A", "B", "lift_p1", "lift_p2", "confiance_p1", "confiance_p2", "stable", "coupure"]]

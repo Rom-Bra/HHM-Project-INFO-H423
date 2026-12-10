@@ -1,8 +1,8 @@
 """Dagster assets and checks for Workstream 6 (Produits achetés ensemble).
 
 Lineage:
-    [WS5: clean_orders] -> lignes_ws6 -> paniers_ws6 -> regles_ws6 -> niveaux_ws6
-                                    \\-> suspects_ws6          paniers_ws6 -> stabilite_ws6
+    [WS5: clean_orders] + [WS1: dispo] -> lignes_ws6 -> paniers_ws6 -> regles_ws6 -> niveaux_ws6
+                                    \\-> suspects_ws6
       -> ws6_exports (écrit Data/Cleaned data/ws6_*.parquet + ws6_meta.json)
 """
 
@@ -22,7 +22,6 @@ from src.pipeline.ws6 import (
     comparer_suspects,
     construire_paniers,
     preparer_lignes,
-    stabilite_temps,
     toutes_les_regles,
 )
 
@@ -30,7 +29,6 @@ CLEANED_DIR = ROOT / "Data" / "Cleaned data"
 GROUP_WS6 = "workstream6"
 
 EXCLURE_SUSPECTS = False      # True = version prudente (sans DLC dépassée, DDM > 90 j, quantité aberrante, date incohérente)
-NIVEAU_RETENU = "concept"     # niveau utilisé pour le test de stabilité dans le temps
 
 
 def _md_table(df: pd.DataFrame) -> dg.MetadataValue:
@@ -38,12 +36,17 @@ def _md_table(df: pd.DataFrame) -> dg.MetadataValue:
 
 
 @dg.asset(group_name=GROUP_WS6, description="Lignes de commande avec les 3 niveaux (produit, concept, catégorie) et les flags WS6.")
-def lignes_ws6(context: AssetExecutionContext, clean_orders: pd.DataFrame) -> pd.DataFrame:
-    d = preparer_lignes(clean_orders)
+def lignes_ws6(context: AssetExecutionContext, clean_orders: pd.DataFrame, dispo: pd.DataFrame) -> pd.DataFrame:
+    # Nom de référence de chaque EAN = son nom dans les snapshots (dispo, WS1) : un seul nom par EAN.
+    nom_snapshots = (dispo[["ean_code", "product_name"]].dropna()
+                     .assign(ean_code=lambda t: t["ean_code"].astype(str).str.strip())
+                     .drop_duplicates("ean_code").set_index("ean_code")["product_name"])
+    d = preparer_lignes(clean_orders, nom_snapshots)
     context.add_output_metadata({
         "lignes": len(d),
+        "source_nom": dg.MetadataValue.json(d["source_nom"].value_counts(normalize=True).round(4).to_dict()),
         "remplissage": dg.MetadataValue.json({n: round(float(d[n].notna().mean()), 4) for n in ["produit", "concept", "categorie"]}),
-        "flags": dg.MetadataValue.json({f: int(d[f].sum()) for f in ["flag_quantite_nulle", "flag_expired_dlc", "flag_ddm_depassee", "flag_quantite_aberrante", "flag_date_incoherente", "flag_suspect_ws6"]}),
+        "flags": dg.MetadataValue.json({f: int(d[f].sum()) for f in ["flag_quantite_nulle", "flag_expired_dlc", "flag_ddm_depassee", "flag_quantite_aberrante", "flag_nom_incoherent", "flag_date_incoherente", "flag_suspect_ws6"]}),
     })
     return d
 
@@ -79,31 +82,21 @@ def suspects_ws6(context: AssetExecutionContext, lignes_ws6: pd.DataFrame) -> pd
     return s
 
 
-@dg.asset(group_name=GROUP_WS6, description="Stabilité dans le temps : top 30 de la période 1 revues en période 2.")
-def stabilite_ws6(context: AssetExecutionContext, paniers_ws6: pd.DataFrame) -> pd.DataFrame:
-    s = stabilite_temps(paniers_ws6, NIVEAU_RETENU)
-    context.add_output_metadata({"niveau": NIVEAU_RETENU, "pct_stables": round(float(s["stable"].mean() * 100), 1)})
-    return s
-
-
-@dg.asset(group_name=GROUP_WS6, description="Écrit ws6_regles.parquet, ws6_niveaux.parquet, ws6_suspects.parquet, ws6_stabilite.parquet et ws6_meta.json.")
+@dg.asset(group_name=GROUP_WS6, description="Écrit ws6_regles.parquet, ws6_niveaux.parquet, ws6_suspects.parquet et ws6_meta.json.")
 def ws6_exports(
     context: AssetExecutionContext,
     paniers_ws6: pd.DataFrame,
     regles_ws6: pd.DataFrame,
     niveaux_ws6: pd.DataFrame,
     suspects_ws6: pd.DataFrame,
-    stabilite_ws6: pd.DataFrame,
 ) -> str:
     CLEANED_DIR.mkdir(parents=True, exist_ok=True)
     regles_ws6.to_parquet(CLEANED_DIR / "ws6_regles.parquet", index=False)
     niveaux_ws6.to_parquet(CLEANED_DIR / "ws6_niveaux.parquet", index=False)
     suspects_ws6.to_parquet(CLEANED_DIR / "ws6_suspects.parquet", index=False)
-    stabilite_ws6.to_parquet(CLEANED_DIR / "ws6_stabilite.parquet", index=False)
     meta = {
         "exclure_suspects": EXCLURE_SUSPECTS,
         "seuils": SEUILS, "min_clients": MIN_CLIENTS, "lift_fort": LIFT_FORT, "conf_min": CONF_MIN,
-        "niveau_stabilite": NIVEAU_RETENU,
         "n_commandes": int(paniers_ws6["order_id"].nunique()),
         "n_clients": int(paniers_ws6["user_id"].nunique()),
         "date_min": str(paniers_ws6["order_date"].min().date()),
@@ -139,11 +132,5 @@ def ws6_suspects_sans_effet(suspects_ws6: pd.DataFrame) -> dg.AssetCheckResult:
                                metadata={"pct_top20_commun": dg.MetadataValue.json(dict(zip(s["niveau"], s["pct_top20_commun"].round(1))))})
 
 
-@dg.asset_check(asset=stabilite_ws6, description="Au moins 60 % des meilleures règles de la période 1 restent > 1 en période 2.")
-def ws6_regles_stables(stabilite_ws6: pd.DataFrame) -> dg.AssetCheckResult:
-    pct = float(stabilite_ws6["stable"].mean()) if len(stabilite_ws6) else 0.0
-    return dg.AssetCheckResult(passed=pct >= 0.6, severity=dg.AssetCheckSeverity.WARN, metadata={"pct_stables": round(pct * 100, 1)})
-
-
-WS6_ASSETS = [lignes_ws6, paniers_ws6, regles_ws6, niveaux_ws6, suspects_ws6, stabilite_ws6, ws6_exports]
-WS6_CHECKS = [ws6_mesures_valides, ws6_part_suspects, ws6_suspects_sans_effet, ws6_regles_stables]
+WS6_ASSETS = [lignes_ws6, paniers_ws6, regles_ws6, niveaux_ws6, suspects_ws6, ws6_exports]
+WS6_CHECKS = [ws6_mesures_valides, ws6_part_suspects, ws6_suspects_sans_effet]

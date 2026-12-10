@@ -18,13 +18,13 @@ WS1_ABSENT_MSG = (
     "depuis le notebook Workstream 1 pour activer cet onglet."
 )
 WS1_TAB_LABELS = [
-    "📊 Vue d'ensemble",
-    "📅 Historique d'un produit",
-    "🔍 Manque de stock ou demande faible ?",
-    "✅ Qualité des données",
+    " Vue d'ensemble",
+    " Historique d'un produit",
+    " Manque de stock ou demande faible ?",
+    " Qualité des données",
 ]
 
-# Une couleur par diagnostic, toujours accompagnée de son libellé (légende)
+# Une couleur par diagnostic
 COULEURS = {
     "Stock insuffisant": "#f47230",
     "Demande faible": "#257de0",
