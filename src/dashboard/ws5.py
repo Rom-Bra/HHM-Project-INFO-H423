@@ -234,13 +234,32 @@ def _render_customers_churn(state: dict) -> None:
                 st.code(meta_ws5["churn_tree_rules"], language="text")
 
     st.divider()
-    st.markdown("**Next-Purchase Recommendation (`product_concept`) & Multi-Dimensional FP-Growth Rules**")
+    st.markdown("**Next-Purchase Recommendation (WS5 + WS6) & Segment Cross-Sell Rules**")
+    st.caption(
+        "Hybrid recommendations combine WS5 Random Forest repeat probabilities with WS6 canonical concept rules (`regles_ws6`), "
+        "cross-checked against recent WS1 stock availability (`dispo.parquet`). Pure product/concept rules live in the WS6 tab."
+    )
     col_next, col_rules = st.columns([1, 1.3])
     with col_next:
         eval_next = pd.DataFrame(meta_ws5.get("next_purchase_eval", []))
         if not eval_next.empty:
             st.markdown("*30-day temporal holdout evaluation (Top-5)*")
             st.dataframe(eval_next.rename(columns={"model": "Model"}), hide_index=True, width="stretch")
+        avail_raw = meta_ws5.get("concept_availability", [])
+        if avail_raw:
+            avail_df = pd.DataFrame(avail_raw).sort_values("in_stock_rate", ascending=True)
+            with st.expander("WS1 Stock Availability by Concept (last 30d)"):
+                st.dataframe(
+                    avail_df.rename(columns={
+                        "concept": "Concept",
+                        "avail_obs": "Store-days",
+                        "in_stock_rate": "In-stock rate",
+                        "stock_insuffisant_share": "Stock insuffisant share",
+                        "availability_status": "WS1 Status",
+                    }),
+                    hide_index=True,
+                    width="stretch",
+                )
         top_raw = meta_ws5.get("top_concepts", {})
         if isinstance(top_raw, dict) and top_raw:
             top_concepts = pd.DataFrame(
@@ -296,9 +315,15 @@ def _render_customers_churn(state: dict) -> None:
     c_info[4].metric("Bio / Invalid EAN", f"{row['bio_share']:.0%} bio", f"{row['invalid_ean_share']:.1%} invalid EAN")
     st.info(
         f"**Top-5 Random Forest (repeat)** : {row['next_purchases_rf']}  \n"
-        f"**Top-5 Hybrid (RF + FP-Growth)** : {row['next_purchases_hybrid']}  \n"
-        f"**FP-Growth Cross-Sell** : {row['cross_sell_fp']}"
+        f"**Top-5 Hybrid (RF + WS6 Concept Rules)** : {row['next_purchases_hybrid']}  \n"
+        f"**WS6 Concept Cross-Sell** : {row['cross_sell_fp']}"
     )
+    if "next_purchases_availability" in row.index and pd.notna(row["next_purchases_availability"]):
+        avail_msg = f"**WS1 Stock Availability (Hybrid Top-5)** : {row['next_purchases_availability']}"
+        if bool(row.get("hybrid_stock_alert", False)):
+            st.warning(avail_msg)
+        else:
+            st.success(avail_msg)
 
     with st.expander("View filtered customer table"):
         st.dataframe(cf, hide_index=True, width="stretch")

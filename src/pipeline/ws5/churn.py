@@ -59,6 +59,24 @@ class ChurnBenchmarkResult:
     tree_rules: str
 
 
+def _attach_churn_target(
+    feat_df: pd.DataFrame,
+    orders_clean: pd.DataFrame,
+    cutoff_date: pd.Timestamp,
+    end_window: pd.Timestamp,
+) -> pd.DataFrame:
+    future = orders_clean[
+        (orders_clean["order_date"] > cutoff_date) & (orders_clean["order_date"] <= end_window)
+    ]
+    first_next = future.groupby("user_id")["order_date"].min().rename("next_order_date")
+    feat_df = feat_df.merge(first_next, on="user_id", how="left")
+    feat_df["days_to_next_order"] = (feat_df["next_order_date"] - cutoff_date).dt.days
+    feat_df["churn"] = (
+        feat_df["days_to_next_order"].isna() | (feat_df["days_to_next_order"] > feat_df["eval_window_days"])
+    ).astype(int)
+    return feat_df
+
+
 def prepare_churn_dataset(
     orders_clean: pd.DataFrame,
     cutoff_date: pd.Timestamp | None = None,
@@ -94,32 +112,12 @@ def prepare_churn_dataset(
     else:
         raise ValueError(f"Unknown churn window mode: {mode}")
 
-    future = orders_clean[
-        (orders_clean["order_date"] > cutoff_date)
-        & (orders_clean["order_date"] <= end_window)
-    ]
-    first_next = future.groupby("user_id")["order_date"].min().rename("next_order_date")
-    feat_df = feat_df.merge(first_next, on="user_id", how="left")
-    feat_df["days_to_next_order"] = (feat_df["next_order_date"] - cutoff_date).dt.days
-    feat_df["churn"] = (
-        feat_df["days_to_next_order"].isna() | (feat_df["days_to_next_order"] > feat_df["eval_window_days"])
-    ).astype(int)
-
-    return ChurnDataset(
-        X=feat_df[CHURN_FEATURE_COLS].copy(),
-        y=feat_df["churn"].copy(),
-        features_df=feat_df,
-    )
+    feat_df = _attach_churn_target(feat_df, orders_clean, cutoff_date, end_window)
+    return ChurnDataset(X=feat_df[CHURN_FEATURE_COLS].copy(), y=feat_df["churn"].copy(), features_df=feat_df)
 
 
-def train_and_evaluate_churn(
-    X: pd.DataFrame,
-    y: pd.Series,
-    cv_splits: int = 5,
-    random_state: int = 42,
-) -> ChurnBenchmarkResult:
-    """Benchmark Decision Tree (Entropy), Gaussian NB, Random Forest, and AdaBoost via Stratified k-fold CV."""
-    models = {
+def _default_churn_models(random_state: int) -> dict[str, object]:
+    return {
         "Decision Tree (Entropy)": DecisionTreeClassifier(
             criterion="entropy", max_depth=4, min_samples_leaf=15, class_weight="balanced", random_state=random_state
         ),
@@ -131,43 +129,52 @@ def train_and_evaluate_churn(
         "AdaBoost": AdaBoostClassifier(n_estimators=100, learning_rate=0.5, random_state=random_state),
     }
 
+
+def _cross_validate_model(
+    name: str, clf, X_np: np.ndarray, y_np: np.ndarray, skf: StratifiedKFold
+) -> tuple[dict, dict]:
+    y_pred_oof = np.zeros_like(y_np)
+    y_prob_oof = np.zeros(len(y_np), dtype=float)
+    accs, precs, recs, f1s = [], [], [], []
+
+    for train_idx, test_idx in skf.split(X_np, y_np):
+        clf.fit(X_np[train_idx], y_np[train_idx])
+        pred = clf.predict(X_np[test_idx])
+        y_pred_oof[test_idx] = pred
+        y_prob_oof[test_idx] = clf.predict_proba(X_np[test_idx])[:, 1]
+        accs.append(accuracy_score(y_np[test_idx], pred))
+        precs.append(precision_score(y_np[test_idx], pred, zero_division=0))
+        recs.append(recall_score(y_np[test_idx], pred, zero_division=0))
+        f1s.append(f1_score(y_np[test_idx], pred, zero_division=0))
+
+    summary = {
+        "model": name,
+        "accuracy_mean": float(np.mean(accs)),
+        "precision_mean": float(np.mean(precs)),
+        "recall_mean": float(np.mean(recs)),
+        "f1_mean": float(np.mean(f1s)),
+        "f1_std": float(np.std(f1s)),
+    }
+    detail = {"confusion_matrix": confusion_matrix(y_np, y_pred_oof), "y_pred_oof": y_pred_oof, "y_prob_oof": y_prob_oof}
+    return summary, detail
+
+
+def train_and_evaluate_churn(
+    X: pd.DataFrame,
+    y: pd.Series,
+    cv_splits: int = 5,
+    random_state: int = 42,
+) -> ChurnBenchmarkResult:
+    """Benchmark Decision Tree (Entropy), Gaussian NB, Random Forest, and AdaBoost via Stratified k-fold CV."""
+    models = _default_churn_models(random_state)
     skf = StratifiedKFold(n_splits=cv_splits, shuffle=True, random_state=random_state)
-    score_rows = []
-    details: dict[str, dict] = {}
     X_np, y_np = X.values, y.values
 
+    score_rows, details = [], {}
     for name, clf in models.items():
-        y_pred_oof = np.zeros_like(y_np)
-        y_prob_oof = np.zeros(len(y_np), dtype=float)
-        accs, precs, recs, f1s = [], [], [], []
-
-        for train_idx, test_idx in skf.split(X_np, y_np):
-            clf.fit(X_np[train_idx], y_np[train_idx])
-            pred = clf.predict(X_np[test_idx])
-            prob = clf.predict_proba(X_np[test_idx])[:, 1]
-            y_pred_oof[test_idx] = pred
-            y_prob_oof[test_idx] = prob
-
-            accs.append(accuracy_score(y_np[test_idx], pred))
-            precs.append(precision_score(y_np[test_idx], pred, zero_division=0))
-            recs.append(recall_score(y_np[test_idx], pred, zero_division=0))
-            f1s.append(f1_score(y_np[test_idx], pred, zero_division=0))
-
-        score_rows.append(
-            {
-                "model": name,
-                "accuracy_mean": float(np.mean(accs)),
-                "precision_mean": float(np.mean(precs)),
-                "recall_mean": float(np.mean(recs)),
-                "f1_mean": float(np.mean(f1s)),
-                "f1_std": float(np.std(f1s)),
-            }
-        )
-        details[name] = {
-            "confusion_matrix": confusion_matrix(y_np, y_pred_oof),
-            "y_pred_oof": y_pred_oof,
-            "y_prob_oof": y_prob_oof,
-        }
+        summary, detail = _cross_validate_model(name, clf, X_np, y_np, skf)
+        score_rows.append(summary)
+        details[name] = detail
 
     scores_df = pd.DataFrame(score_rows).sort_values("f1_mean", ascending=False).reset_index(drop=True)
     best_model = models[scores_df.iloc[0]["model"]]
@@ -176,7 +183,6 @@ def train_and_evaluate_churn(
     interp_tree = models["Decision Tree (Entropy)"]
     interp_tree.fit(X_np, y_np)
     tree_rules = export_text(interp_tree, feature_names=list(X.columns))
-
     return ChurnBenchmarkResult(scores=scores_df, details=details, best_model=best_model, tree_rules=tree_rules)
 
 
@@ -200,6 +206,42 @@ def score_churn_risk(
     return customers
 
 
+def _score_cutoff_coherence(
+    cutoff: pd.Timestamp,
+    offset: int,
+    label: str,
+    split_type: str,
+    best_name: str,
+    df_eval: pd.DataFrame,
+    y_true: np.ndarray,
+    y_pred: np.ndarray,
+    y_prob: np.ndarray,
+) -> dict:
+    silent = df_eval[df_eval["recency_days"] > df_eval["eval_window_days"]]
+    false_inactive = (
+        float((silent["days_to_next_order"].notna() & (silent["days_to_next_order"] <= silent["eval_window_days"])).mean())
+        if not silent.empty
+        else 0.0
+    )
+    realized, predicted = float(y_true.mean()), float(y_prob.mean())
+    return {
+        "cutoff_date": str(cutoff.date()),
+        "offset_days": int(offset),
+        "mode": label,
+        "split": split_type,
+        "best_model": best_name,
+        "median_window_days": int(df_eval["eval_window_days"].median()),
+        "n_customers": int(len(y_true)),
+        "realized_churn_rate": realized,
+        "predicted_churn_rate": predicted,
+        "calibration_gap": abs(predicted - realized),
+        "f1": float(f1_score(y_true, y_pred, zero_division=0)),
+        "precision": float(precision_score(y_true, y_pred, zero_division=0)),
+        "recall": float(recall_score(y_true, y_pred, zero_division=0)),
+        "false_inactive_rate": false_inactive,
+    }
+
+
 def backtest_churn_coherence(
     orders_clean: pd.DataFrame,
     cutoff_offsets: tuple[int, ...] = (180, 150, 120, 90),
@@ -210,16 +252,13 @@ def backtest_churn_coherence(
     """Validate out-of-time churn prediction coherence across rolling historical cutoffs (Fixed 60d vs Adaptive)."""
     max_date = orders_clean["order_date"].max()
     offsets = sorted(cutoff_offsets, reverse=True)
-    rows = []
+    configs = [("Fixed (60d)", "fixed"), (f"Adaptive (avg+3*std+7, {min_days}-{max_days}d)", "adaptive")]
 
-    configs = [
-        ("Fixed (60d)", "fixed"),
-        (f"Adaptive (avg+3*std+7, {min_days}-{max_days}d)", "adaptive"),
-    ]
+    rows = []
     for label, mode in configs:
-        train_cutoff = max_date - pd.Timedelta(days=offsets[0])
         tr_ds = prepare_churn_dataset(
-            orders_clean, cutoff_date=train_cutoff, horizon_days=fixed_horizon, mode=mode, min_days=min_days, max_days=max_days
+            orders_clean, cutoff_date=max_date - pd.Timedelta(days=offsets[0]),
+            horizon_days=fixed_horizon, mode=mode, min_days=min_days, max_days=max_days,
         )
         cv_res = train_and_evaluate_churn(tr_ds.X, tr_ds.y)
         best_name = cv_res.scores.iloc[0]["model"]
@@ -227,44 +266,18 @@ def backtest_churn_coherence(
         for idx, offset in enumerate(offsets):
             cutoff = max_date - pd.Timedelta(days=offset)
             if idx == 0:
-                df_eval = tr_ds.features_df
-                y_true = tr_ds.y.values
-                y_pred = cv_res.details[best_name]["y_pred_oof"]
-                y_prob = cv_res.details[best_name]["y_prob_oof"]
+                df_eval, y_true = tr_ds.features_df, tr_ds.y.values
+                y_pred, y_prob = cv_res.details[best_name]["y_pred_oof"], cv_res.details[best_name]["y_prob_oof"]
                 split_type = f"CV OOF (-{offset}d train)"
             else:
                 ev_ds = prepare_churn_dataset(
-                    orders_clean, cutoff_date=cutoff, horizon_days=fixed_horizon, mode=mode, min_days=min_days, max_days=max_days
+                    orders_clean, cutoff_date=cutoff, horizon_days=fixed_horizon,
+                    mode=mode, min_days=min_days, max_days=max_days,
                 )
-                df_eval = ev_ds.features_df
-                y_true = ev_ds.y.values
+                df_eval, y_true = ev_ds.features_df, ev_ds.y.values
                 y_pred = cv_res.best_model.predict(ev_ds.X.values)
                 y_prob = cv_res.best_model.predict_proba(ev_ds.X.values)[:, 1]
                 split_type = "Out-of-time backtest"
 
-            silent = df_eval[df_eval["recency_days"] > df_eval["eval_window_days"]]
-            false_inactive = float(
-                (silent["days_to_next_order"].notna() & (silent["days_to_next_order"] <= silent["eval_window_days"])).mean()
-            ) if not silent.empty else 0.0
-            realized = float(y_true.mean())
-            predicted = float(y_prob.mean())
-
-            rows.append(
-                {
-                    "cutoff_date": str(cutoff.date()),
-                    "offset_days": int(offset),
-                    "mode": label,
-                    "split": split_type,
-                    "best_model": best_name,
-                    "median_window_days": int(df_eval["eval_window_days"].median()),
-                    "n_customers": int(len(y_true)),
-                    "realized_churn_rate": realized,
-                    "predicted_churn_rate": predicted,
-                    "calibration_gap": abs(predicted - realized),
-                    "f1": float(f1_score(y_true, y_pred, zero_division=0)),
-                    "precision": float(precision_score(y_true, y_pred, zero_division=0)),
-                    "recall": float(recall_score(y_true, y_pred, zero_division=0)),
-                    "false_inactive_rate": false_inactive,
-                }
-            )
+            rows.append(_score_cutoff_coherence(cutoff, offset, label, split_type, best_name, df_eval, y_true, y_pred, y_prob))
     return pd.DataFrame(rows)

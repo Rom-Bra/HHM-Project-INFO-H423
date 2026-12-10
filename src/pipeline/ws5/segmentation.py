@@ -95,6 +95,23 @@ def _name_clusters(summary: pd.DataFrame) -> dict[int, str]:
     return label_map
 
 
+def _summarize_clusters(out: pd.DataFrame) -> pd.DataFrame:
+    return (
+        out.groupby("cluster_id")
+        .agg(
+            n_customers=("user_id", "count"),
+            recency_med=("recency_days", "median"),
+            orders_med=("n_orders", "median"),
+            revenue_med=("total_revenue_eur", "median"),
+            basket_med=("avg_basket_eur", "median"),
+            avg_discount=("avg_discount", "mean"),
+            bio_share_mean=("bio_share", "mean"),
+            regular_share=("regular_client", "mean"),
+        )
+        .sort_values(["revenue_med", "orders_med"], ascending=[False, False])
+    )
+
+
 def segment_customers(
     df_features: pd.DataFrame,
     k: int = 4,
@@ -111,8 +128,6 @@ def segment_customers(
 
     km = KMeans(n_clusters=k, n_init=20, random_state=random_state)
     cluster_ids = km.fit_predict(X_scaled)
-    sil_km = float(silhouette_score(X_scaled, cluster_ids))
-
     db_labels = DBSCAN(eps=dbscan_eps, min_samples=dbscan_min_samples).fit_predict(X_scaled)
 
     out = df_features.copy()
@@ -120,20 +135,7 @@ def segment_customers(
     out["dbscan_cluster"] = db_labels
     out["is_dbscan_outlier"] = db_labels == -1
 
-    summary = (
-        out.groupby("cluster_id")
-        .agg(
-            n_customers=("user_id", "count"),
-            recency_med=("recency_days", "median"),
-            orders_med=("n_orders", "median"),
-            revenue_med=("total_revenue_eur", "median"),
-            basket_med=("avg_basket_eur", "median"),
-            avg_discount=("avg_discount", "mean"),
-            bio_share_mean=("bio_share", "mean"),
-            regular_share=("regular_client", "mean"),
-        )
-        .sort_values(["revenue_med", "orders_med"], ascending=[False, False])
-    )
+    summary = _summarize_clusters(out)
     label_map = _name_clusters(summary)
     out["segment"] = out["cluster_id"].map(label_map)
     summary["segment"] = summary.index.map(label_map)
@@ -141,7 +143,7 @@ def segment_customers(
     meta = {
         "k": k,
         "sse": float(km.inertia_),
-        "silhouette": sil_km,
+        "silhouette": float(silhouette_score(X_scaled, cluster_ids)),
         "n_dbscan_outliers": int((db_labels == -1).sum()),
         "n_dbscan_clusters": int(len(set(db_labels) - {-1})),
         "features": features,

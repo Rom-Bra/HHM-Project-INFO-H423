@@ -18,6 +18,28 @@ def compute_adaptive_churn_window(
     return np.clip(np.round(raw), min_days, max_days).astype(int)
 
 
+def _aggregate_core_metrics(df: pd.DataFrame) -> pd.DataFrame:
+    return df.groupby("user_id").agg(
+        first_order=("order_date", "min"),
+        last_order=("order_date", "max"),
+        active_days=("order_date", "nunique"),
+        n_orders=("order_id", "nunique"),
+        n_lines=("ean_code", "size"),
+        n_items=("quantity", "sum"),
+        total_revenue_eur=("revenue_eur", "sum"),
+        avg_discount=("discount_pct", "mean"),
+        bio_share=("bio_bool", "mean"),
+        dlc_share=("date_type", lambda s: (s == "DLC").mean()),
+        n_distinct_categories=("category", "nunique"),
+        n_distinct_concepts=("product_concept_clean", "nunique"),
+        n_pickup_points=("pickup_point", "nunique"),
+        n_source_branches=("shop_branch", "nunique"),
+        suspect_line_share=("flag_suspect", "mean"),
+        invalid_ean_share=("flag_invalid_ean", "mean"),
+        regular_client=("regular_client", "last"),
+    )
+
+
 def _compute_gap_stats(baskets: pd.DataFrame) -> pd.DataFrame:
     unique_days = (
         baskets[["user_id", "order_date"]]
@@ -26,9 +48,7 @@ def _compute_gap_stats(baskets: pd.DataFrame) -> pd.DataFrame:
     )
     unique_days["gap"] = unique_days.groupby("user_id")["order_date"].diff().dt.days
     return unique_days.groupby("user_id")["gap"].agg(
-        avg_gap_days="mean",
-        std_gap_days="std",
-        max_gap_days="max",
+        avg_gap_days="mean", std_gap_days="std", max_gap_days="max"
     )
 
 
@@ -37,8 +57,7 @@ def _compute_recent_momentum(baskets: pd.DataFrame, ref_date: pd.Timestamp) -> p
     win_60 = ref_date - pd.Timedelta(days=59)
 
     b_30 = baskets[baskets["order_date"] >= win_30].groupby("user_id").agg(
-        orders_30d=("order_id", "nunique"),
-        revenue_30d=("basket_revenue", "sum"),
+        orders_30d=("order_id", "nunique"), revenue_30d=("basket_revenue", "sum")
     )
     b_prev30 = (
         baskets[(baskets["order_date"] >= win_60) & (baskets["order_date"] < win_30)]
@@ -61,64 +80,7 @@ def _compute_pickup_loyalty(baskets: pd.DataFrame, n_orders: pd.Series) -> pd.Da
     })
 
 
-def build_customer_features(
-    orders_clean: pd.DataFrame,
-    ref_date: pd.Timestamp | None = None,
-) -> pd.DataFrame:
-    """Aggregate cleaned order lines into user-level RFM, regularity, diversity, and quality features."""
-    ref_date = orders_clean["order_date"].max() if ref_date is None else pd.Timestamp(ref_date).normalize()
-    df = orders_clean[orders_clean["order_date"] <= ref_date].copy()
-    if df.empty:
-        return pd.DataFrame()
-
-    baskets = (
-        df.groupby(["user_id", "order_id", "order_date", "pickup_point"], as_index=False)
-        .agg(
-            basket_revenue=("revenue_eur", "sum"),
-            basket_items=("quantity", "sum"),
-            n_lines=("ean_code", "size"),
-        )
-        .sort_values(["user_id", "order_date", "order_id"])
-    )
-
-    customers = df.groupby("user_id").agg(
-        first_order=("order_date", "min"),
-        last_order=("order_date", "max"),
-        active_days=("order_date", "nunique"),
-        n_orders=("order_id", "nunique"),
-        n_lines=("ean_code", "size"),
-        n_items=("quantity", "sum"),
-        total_revenue_eur=("revenue_eur", "sum"),
-        avg_discount=("discount_pct", "mean"),
-        bio_share=("bio_bool", "mean"),
-        dlc_share=("date_type", lambda s: (s == "DLC").mean()),
-        n_distinct_categories=("category", "nunique"),
-        n_distinct_concepts=("product_concept_clean", "nunique"),
-        n_pickup_points=("pickup_point", "nunique"),
-        n_source_branches=("shop_branch", "nunique"),
-        suspect_line_share=("flag_suspect", "mean"),
-        invalid_ean_share=("flag_invalid_ean", "mean"),
-        regular_client=("regular_client", "last"),
-    )
-
-    cat_probs = pd.crosstab(df["user_id"], df["category"], normalize="index")
-    entropies = -(cat_probs * np.log2(cat_probs.where(cat_probs > 0))).sum(axis=1).rename("category_entropy")
-    top_cat_shares = (
-        df.assign(is_fv=df["category"] == "Fruits & légumes", is_dairy=df["category"] == "Crèmerie")
-        .groupby("user_id")[["is_fv", "is_dairy"]]
-        .mean()
-        .rename(columns={"is_fv": "fruits_veg_share", "is_dairy": "dairy_share"})
-    )
-
-    customers = (
-        customers
-        .join(entropies)
-        .join(_compute_gap_stats(baskets))
-        .join(_compute_recent_momentum(baskets, ref_date))
-        .join(_compute_pickup_loyalty(baskets, customers["n_orders"]))
-        .join(top_cat_shares)
-    )
-
+def _add_derived_ratios(customers: pd.DataFrame, ref_date: pd.Timestamp) -> pd.DataFrame:
     customers[["orders_30d", "revenue_30d", "orders_prev_30d"]] = (
         customers[["orders_30d", "revenue_30d", "orders_prev_30d"]].fillna(0.0)
     )
@@ -134,5 +96,40 @@ def build_customer_features(
     customers["max_gap_days"] = customers["max_gap_days"].fillna(customers["avg_gap_days"])
     customers["recency_gap_ratio"] = customers["recency_days"] / (customers["avg_gap_days"] + 1.0)
     customers["churn_window_days"] = compute_adaptive_churn_window(customers)
+    return customers
 
-    return customers.reset_index()
+
+def build_customer_features(
+    orders_clean: pd.DataFrame,
+    ref_date: pd.Timestamp | None = None,
+) -> pd.DataFrame:
+    """Aggregate cleaned order lines into user-level RFM, regularity, diversity, and quality features."""
+    ref_date = orders_clean["order_date"].max() if ref_date is None else pd.Timestamp(ref_date).normalize()
+    df = orders_clean[orders_clean["order_date"] <= ref_date].copy()
+    if df.empty:
+        return pd.DataFrame()
+
+    baskets = (
+        df.groupby(["user_id", "order_id", "order_date", "pickup_point"], as_index=False)
+        .agg(basket_revenue=("revenue_eur", "sum"))
+        .sort_values(["user_id", "order_date", "order_id"])
+    )
+    cat_probs = pd.crosstab(df["user_id"], df["category"], normalize="index")
+    entropies = -(cat_probs * np.log2(cat_probs.where(cat_probs > 0))).sum(axis=1).rename("category_entropy")
+    top_cat_shares = (
+        df.assign(is_fv=df["category"] == "Fruits & légumes", is_dairy=df["category"] == "Crèmerie")
+        .groupby("user_id")[["is_fv", "is_dairy"]]
+        .mean()
+        .rename(columns={"is_fv": "fruits_veg_share", "is_dairy": "dairy_share"})
+    )
+
+    customers = _aggregate_core_metrics(df)
+    customers = (
+        customers
+        .join(entropies)
+        .join(_compute_gap_stats(baskets))
+        .join(_compute_recent_momentum(baskets, ref_date))
+        .join(_compute_pickup_loyalty(baskets, customers["n_orders"]))
+        .join(top_cat_shares)
+    )
+    return _add_derived_ratios(customers, ref_date).reset_index()

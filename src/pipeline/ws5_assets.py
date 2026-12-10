@@ -2,9 +2,8 @@
 
 Lineage:
     [WS1: dispo, ref_propre] + raw_customer_orders -> clean_orders
-      -> customer_features -> kmeans_k_eval / customer_segments
-      -> churn_coherence_backtest / churn_model -> churn_scores
-      -> fpgrowth_rules / next_purchase_benchmark / next_purchase_predictions
+      -> customer_features -> customer_segments -> churn_* / fpgrowth_rules (segment -> concept)
+    clean_orders + [WS6: regles_ws6] + [WS1: dispo] -> next_purchase_predictions
     clean_orders + [WS1: commandes_pickup] + customer_segments -> pickup_points_summary
       -> ws5_exports (writes Data/Cleaned data/ws5_*.parquet + ws5_meta.json)
 """
@@ -26,6 +25,7 @@ from src.pipeline.ws5 import (
     build_marketing_table,
     build_transaction_baskets,
     clean_customer_orders,
+    compute_concept_availability,
     evaluate_kmeans_k,
     evaluate_next_purchase,
     export_ws5_results,
@@ -147,16 +147,18 @@ def churn_scores(
     return scored
 
 
-@dg.asset(group_name=GROUP_WS5, description="Multi-dimensional FP-Growth basket association rules.")
+@dg.asset(group_name=GROUP_WS5, description="Segment-enriched FP-Growth rules (SEG::<segment> -> concept) aligned with WS6.")
 def fpgrowth_rules(
     context: AssetExecutionContext, clean_orders: pd.DataFrame, customer_segments: SegmentationArtifact
 ) -> pd.DataFrame:
     seg_map = customer_segments.result.customers.set_index("user_id")["segment"]
     df_bool, _ = build_transaction_baskets(
-        clean_orders, level="product_concept_clean", top_n=200, segment_map=seg_map
+        clean_orders, level="product_concept_clean", top_n=200, segment_map=seg_map, normalize_items=True
     )
-    _, rules = extract_fpgrowth_rules(df_bool, min_support=0.008, min_confidence=0.20, min_lift=1.2, max_len=3)
-    context.add_output_metadata({"n_rules": len(rules)})
+    _, rules = extract_fpgrowth_rules(
+        df_bool, min_support=0.008, min_confidence=0.10, min_lift=1.2, max_len=2, require_segment_antecedent=True
+    )
+    context.add_output_metadata({"n_segment_rules": len(rules)})
     return rules
 
 
@@ -169,10 +171,18 @@ def next_purchase_benchmark(
     return res
 
 
-@dg.asset(group_name=GROUP_WS5, description="Final top-5 next-purchase & cross-sell recommendations per user.")
-def next_purchase_predictions(context: AssetExecutionContext, clean_orders: pd.DataFrame) -> pd.DataFrame:
-    preds = predict_current_next_purchases(clean_orders, horizon_days=30, top_n_items=200, k=5)
-    context.add_output_metadata({"customers": len(preds)})
+@dg.asset(group_name=GROUP_WS5, description="Final top-5 next-purchase & cross-sell recommendations enriched with WS6 rules & WS1 stock.")
+def next_purchase_predictions(
+    context: AssetExecutionContext,
+    clean_orders: pd.DataFrame,
+    regles_ws6: pd.DataFrame,
+    dispo: pd.DataFrame,
+) -> pd.DataFrame:
+    preds = predict_current_next_purchases(
+        clean_orders, horizon_days=30, top_n_items=200, k=5, regles_ws6=regles_ws6, dispo=dispo
+    )
+    alerts = int(preds["hybrid_stock_alert"].sum()) if "hybrid_stock_alert" in preds.columns else 0
+    context.add_output_metadata({"customers": len(preds), "stock_alerts": alerts})
     return preds
 
 
@@ -202,6 +212,7 @@ def pickup_points_summary(
 def ws5_exports(
     context: AssetExecutionContext,
     clean_orders: pd.DataFrame,
+    dispo: pd.DataFrame,
     customer_segments: SegmentationArtifact,
     churn_coherence_backtest: pd.DataFrame,
     churn_model: ChurnBenchmarkResult,
@@ -214,6 +225,7 @@ def ws5_exports(
     marketing_table = build_marketing_table(
         customer_segments.result.customers, churn_scores, next_purchase_predictions
     )
+    avail_df = compute_concept_availability(clean_orders, dispo)
     out = export_ws5_results(
         CLEANED_DIR,
         clean_orders,
@@ -226,7 +238,9 @@ def ws5_exports(
         customer_segments.result.metadata,
         churn_model.tree_rules,
         ws1_source="dispo.parquet + ref_propre.parquet (Dagster WS1)",
+        ws6_source="regles_ws6 (Dagster WS6)",
         churn_coherence=churn_coherence_backtest,
+        concept_availability=avail_df,
     )
     context.add_output_metadata({"output_dir": str(out), "rows_exported": len(marketing_table)})
     return str(out)
