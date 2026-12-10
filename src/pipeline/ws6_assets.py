@@ -3,7 +3,7 @@
 Lineage:
     [WS5: clean_orders] + [WS1: dispo] -> lignes_ws6 -> paniers_ws6 -> regles_ws6 -> niveaux_ws6
                                     \\-> suspects_ws6
-      -> ws6_exports (écrit Data/Cleaned data/ws6_*.parquet + ws6_meta.json)
+      -> ws6_exports (+ lignes_ws6 pour la qualité ; écrit Data/Cleaned data/ws6_*.parquet + ws6_meta.json)
 """
 
 import json
@@ -22,13 +22,14 @@ from src.pipeline.ws6 import (
     comparer_suspects,
     construire_paniers,
     preparer_lignes,
+    resume_qualite,
     toutes_les_regles,
 )
 
 CLEANED_DIR = ROOT / "Data" / "Cleaned data"
 GROUP_WS6 = "workstream6"
 
-EXCLURE_SUSPECTS = False      # True = version prudente (sans DLC dépassée, DDM > 90 j, quantité aberrante, date incohérente)
+EXCLURE_SUSPECTS = False      # True = version prudente (sans DLC dépassée, DDM > 90 j, quantité aberrante, nom incohérent, date incohérente)
 
 
 def _md_table(df: pd.DataFrame) -> dg.MetadataValue:
@@ -85,6 +86,7 @@ def suspects_ws6(context: AssetExecutionContext, lignes_ws6: pd.DataFrame) -> pd
 @dg.asset(group_name=GROUP_WS6, description="Écrit ws6_regles.parquet, ws6_niveaux.parquet, ws6_suspects.parquet et ws6_meta.json.")
 def ws6_exports(
     context: AssetExecutionContext,
+    lignes_ws6: pd.DataFrame,
     paniers_ws6: pd.DataFrame,
     regles_ws6: pd.DataFrame,
     niveaux_ws6: pd.DataFrame,
@@ -101,6 +103,7 @@ def ws6_exports(
         "n_clients": int(paniers_ws6["user_id"].nunique()),
         "date_min": str(paniers_ws6["order_date"].min().date()),
         "date_max": str(paniers_ws6["order_date"].max().date()),
+        "qualite": resume_qualite(lignes_ws6),   # flags WS6 + constats EAN, pour l'encadré « Data quality »
     }
     (CLEANED_DIR / "ws6_meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
     context.add_output_metadata({"dossier": str(CLEANED_DIR)})
@@ -116,7 +119,7 @@ def ws6_mesures_valides(regles_ws6: pd.DataFrame) -> dg.AssetCheckResult:
     return dg.AssetCheckResult(passed=mauvaises == 0, metadata={"regles_invalides": mauvaises, "regles": len(regles_ws6)})
 
 
-@dg.asset_check(asset=lignes_ws6, description="Moins de 5 % de lignes suspectes (DLC dépassée, DDM > 90 j, quantité aberrante ou date incohérente).",
+@dg.asset_check(asset=lignes_ws6, description="Moins de 5 % de lignes suspectes (DLC dépassée, DDM > 90 j, quantité aberrante, nom incohérent ou date incohérente).",
                 blocking=False)
 def ws6_part_suspects(lignes_ws6: pd.DataFrame) -> dg.AssetCheckResult:
     part = float(lignes_ws6["flag_suspect_ws6"].mean())

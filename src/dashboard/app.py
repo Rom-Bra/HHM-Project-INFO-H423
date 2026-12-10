@@ -1,4 +1,4 @@
-"""Unified HHM Dashboard — Workstream 1 (Availability), 5 (Customer Behaviour) & 6 (Produits achetés ensemble).
+"""Unified HHM Dashboard — Workstream 1 (Availability), 5 (Customer Behaviour) & 6 (Products bought together).
 
 Run from the repository root:
     streamlit run src/dashboard/app.py
@@ -17,13 +17,13 @@ from src.pipeline.paths import resolve_cleaned_dir
 
 CLEANED_DIR = resolve_cleaned_dir(ROOT)
 
-st.set_page_config(page_title="HHM – Opérations & Clients", layout="wide")
+st.set_page_config(page_title="HHM – Operations & Customers", layout="wide")
 
 if not ws1.has_exports(CLEANED_DIR) and not ws5.has_exports(CLEANED_DIR) and not ws6.has_exports(CLEANED_DIR):
-    st.error(f"Fichiers introuvables dans {CLEANED_DIR}. Lance d'abord Dagster (`dagster dev -m src.pipeline.definitions`) ou les notebooks.")
+    st.error(f"No files found in {CLEANED_DIR}. Run Dagster first (`dagster dev -m src.pipeline.definitions`) or the notebooks.")
     st.stop()
 
-st.title("Happy Hours Market – Disponibilité & Comportement Client")
+st.title("Happy Hours Market – Availability, Customer Behaviour & Products Bought Together")
 
 ws1_state = ws1.render_sidebar_ws1(CLEANED_DIR)
 ws5_state = ws5.render_sidebar_ws5(CLEANED_DIR)

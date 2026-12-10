@@ -1,6 +1,6 @@
-"""Interface Streamlit — Workstream 1 (Disponibilité, stocks & qualité des données).
+"""Streamlit UI — Workstream 1 (Availability, stock & data quality).
 
-Lit depuis ``Data/Cleaned data/`` les fichiers exportés par ``Workstream1-Availability_propre.ipynb`` :
+Reads from ``Data/Cleaned data/`` the files exported by ``Workstream1-Availability_propre.ipynb``:
     - dispo.parquet
     - calendrier.parquet
     - qualite.json
@@ -14,49 +14,89 @@ import pandas as pd
 import streamlit as st
 
 WS1_ABSENT_MSG = (
-    "Workstream 1 : exporte `dispo.parquet`, `calendrier.parquet` et `qualite.json` "
-    "depuis le notebook Workstream 1 pour activer cet onglet."
+    "Workstream 1: export `dispo.parquet`, `calendrier.parquet` and `qualite.json` "
+    "from the Workstream 1 notebook (or run Dagster) to enable this tab."
 )
 WS1_TAB_LABELS = [
-    " Vue d'ensemble",
-    " Historique d'un produit",
-    " Manque de stock ou demande faible ?",
-    " Qualité des données",
+    "Overview",
+    "Product history",
+    "Stock shortage or low demand?",
+    "Data quality",
 ]
 
-# Une couleur par diagnostic
+# One colour per diagnosis, always shown with its label (legend)
 COULEURS = {
-    "Stock insuffisant": "#f47230",
-    "Demande faible": "#257de0",
-    "Vente normale": "#00b894",
-    "Pas de stock": "#ec4647",
+    "Stock shortage": "#f47230",
+    "Low demand": "#257de0",
+    "Normal sales": "#00b894",
+    "No stock": "#ec4647",
 }
 LIBELLES_DIAG = {
-    "stock_insuffisant": "Stock insuffisant",
-    "demande_faible": "Demande faible",
-    "vente_normale": "Vente normale",
-    "pas_de_stock": "Pas de stock",
+    "stock_insuffisant": "Stock shortage",
+    "demande_faible": "Low demand",
+    "vente_normale": "Normal sales",
+    "pas_de_stock": "No stock",
 }
 LIBELLES_STATUT = {
-    "en_vente": "En vente (il reste du stock)",
-    "epuise_dans_la_journee": "Épuisé dans la journée",
-    "rupture": "Rupture (stock 0 le matin)",
-    "pas_de_donnees": "Pas de données ce jour",
+    "en_vente": "On sale (stock left)",
+    "epuise_dans_la_journee": "Sold out during the day",
+    "rupture": "Out of stock (0 in the morning)",
+    "pas_de_donnees": "No data this day",
 }
 COULEURS_STATUT = ["#00b894", "#f47230", "#ec4647", "#c4c4c4"]
-COULEURS_PROFIL = {"Manque de stock": "#f47230", "Demande faible": "#257de0", "Mixte": "#00b894"}
-LIBELLES_PROFIL = {"manque_de_stock": "Manque de stock", "demande_faible": "Demande faible", "mixte": "Mixte"}
-JOURS = ["lun", "mar", "mer", "jeu", "ven", "sam", "dim"]
+COULEURS_PROFIL = {"Stock shortage": "#f47230", "Low demand": "#257de0", "Mixed": "#00b894"}
+LIBELLES_PROFIL = {"manque_de_stock": "Stock shortage", "demande_faible": "Low demand", "mixte": "Mixed"}
+JOURS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+
+# The WS1 pipeline writes the quality table in French: translated here for display only.
+_EN = {
+    "Catégories mal orthographiées": "Misspelled categories",
+    "Ventes négatives (corrections de stock)": "Negative sales (stock corrections)",
+    "Quantités incohérentes": "Inconsistent quantities",
+    "Stock discontinu": "Discontinuous stock",
+    "Stocks extrêmes": "Extreme stock",
+    "DLC dépassée (ventes réelles, date fausse)": "Use-by date passed (real sales, wrong date)",
+    "DDM dépassée de plus de 90 jours (date fausse)": "Best-before date passed by more than 90 days (wrong date)",
+    "origin_quantity < stock de début": "origin_quantity < start-of-day stock",
+    "Jours sans aucune donnée": "Days without any data",
+    "Corrigé": "Corrected",
+    "Signalé (ventes = 0)": "Flagged (sales = 0)",
+    "Signalé": "Flagged",
+    "Signalé (hors douteux)": "Flagged (not counted as doubtful)",
+    "Rapport": "Reported",
+    "Marqué (jours)": "Marked (days)",
+    "catégorie vide (EAN)": "empty category (EAN)",
+    "unité ou quantité vide (EAN)": "empty unit or quantity (EAN)",
+    "quantité absurde (EAN)": "absurd quantity (EAN)",
+    "bio vide (EAN)": "empty organic flag (EAN)",
+    "EAN interne (EAN)": "internal EAN (EAN)",
+    "Complété avec les snapshots": "Filled from snapshots",
+    "Laissé vide + signalé": "Left empty + flagged",
+    "Gardé + signalé": "Kept + flagged",
+}
+
+
+def _en(texte):
+    """Translate a WS1 quality-table text (also handles 'Réf. produit : …' and '(x% des ventes)')."""
+    if not isinstance(texte, str):
+        return texte
+    t = texte
+    if t.startswith("Réf. produit : "):
+        return "Product ref.: " + _en(t.removeprefix("Réf. produit : "))
+    if t.endswith(" des ventes)") and " (" in t:
+        debut, part = t.rsplit(" (", 1)
+        return f"{_EN.get(debut, debut)} ({part.replace(' des ventes)', ' of sales)')}"
+    return _EN.get(t, t)
 
 
 def has_exports(dossier: Path) -> bool:
-    """Indique si les exports Workstream 1 sont présents sur disque."""
+    """Return True if the Workstream 1 exports exist on disk."""
     return (dossier / "dispo.parquet").exists()
 
 
 @st.cache_data
 def charger_ws1(dossier: Path):
-    """Charge les données préparées par le notebook Workstream 1."""
+    """Load the data prepared by Workstream 1."""
     dispo = pd.read_parquet(dossier / "dispo.parquet")
     dispo["snapshot_date"] = pd.to_datetime(dispo["snapshot_date"])
     cal = pd.read_parquet(dossier / "calendrier.parquet")
@@ -66,7 +106,7 @@ def charger_ws1(dossier: Path):
 
 
 def profil_par_produit(d: pd.DataFrame) -> pd.DataFrame:
-    """Même règle que le notebook : par produit × magasin, part des jours dans chaque diagnostic, puis profil."""
+    """Same rule as the notebook: per product × store, share of days in each diagnosis, then profile."""
     cle = ["ean_code", "shop_branch"]
     pp = pd.crosstab([d["ean_code"], d["shop_branch"]], d["diagnostic"], normalize="index")
     for col in LIBELLES_DIAG:
@@ -85,26 +125,26 @@ def profil_par_produit(d: pd.DataFrame) -> pd.DataFrame:
 
 
 def render_sidebar_ws1(dossier: Path) -> dict | None:
-    """Affiche les filtres WS1 dans la barre latérale et retourne les données filtrées."""
+    """Render the WS1 sidebar filters and return the filtered data."""
     if not has_exports(dossier):
         with st.sidebar:
-            st.header("Filtres · WS1 Disponibilité")
-            st.info("Exports WS1 (`dispo.parquet`) absents : onglets Disponibilité désactivés.")
+            st.header("Filters · WS1 Availability")
+            st.info("WS1 exports (`dispo.parquet`) missing: Availability tabs disabled.")
         return None
 
     dispo, cal, qualite = charger_ws1(dossier)
     with st.sidebar:
-        st.header("Filtres · WS1 Disponibilité")
+        st.header("Filters · WS1 Availability")
         dmin, dmax = dispo["snapshot_date"].min().date(), dispo["snapshot_date"].max().date()
-        periode = st.date_input("Période", (dmin, dmax), min_value=dmin, max_value=dmax, key="ws1_periode")
-        cats = st.multiselect("Catégories", sorted(dispo["category"].unique()), key="ws1_cats")
-        mags = st.multiselect("Magasins", sorted(dispo["shop_branch"].unique()), key="ws1_mags")
+        periode = st.date_input("Period", (dmin, dmax), min_value=dmin, max_value=dmax, key="ws1_periode")
+        cats = st.multiselect("Categories", sorted(dispo["category"].unique()), key="ws1_cats")
+        mags = st.multiselect("Stores", sorted(dispo["shop_branch"].unique()), key="ws1_mags")
         exclure = st.checkbox(
-            "Exclure les données douteuses",
+            "Exclude doubtful data",
             value=False,
             key="ws1_exclure",
-            help="Retire les lignes signalées : DLC suspecte, stock discontinu, "
-                 "stock extrême, quantités incohérentes.",
+            help="Removes flagged rows: suspicious expiry date, discontinuous stock, "
+                 "extreme stock, inconsistent quantities.",
         )
 
     d = dispo
@@ -120,8 +160,8 @@ def render_sidebar_ws1(dossier: Path) -> dict | None:
         d = d[~d["douteux"]]
     with st.sidebar:
         st.caption(
-            f"[WS1] {len(d):,} lignes produit × magasin × jour affichées · "
-            + (f"{nb_douteux:,} lignes douteuses retirées" if exclure else f"dont {nb_douteux:,} douteuses")
+            f"[WS1] {len(d):,} product × store × day rows shown · "
+            + (f"{nb_douteux:,} doubtful rows removed" if exclure else f"incl. {nb_douteux:,} doubtful")
         )
 
     d = d.assign(diag=d["diagnostic"].map(LIBELLES_DIAG))
@@ -135,35 +175,35 @@ def render_sidebar_ws1(dossier: Path) -> dict | None:
 
 
 def _render_vue_ensemble(state: dict) -> None:
-    """Onglet 1 WS1 : indicateurs globaux et évolution hebdomadaire."""
+    """WS1 tab 1: global indicators and weekly trend."""
     d = state["d"]
-    st.subheader("Comment ça va globalement ?")
-    st.caption("Périmètre Workstream 1 — Snapshots quotidiens et disponibilités par catégorie.")
+    st.subheader("How are things going overall?")
+    st.caption("Workstream 1 scope — daily snapshots and availability by category.")
     parts = d["diag"].value_counts(normalize=True)
     jours_ouverts = d["snapshot_date"].nunique()
     k = st.columns(4)
     k[0].metric(
-        "Épuisé dans la journée",
-        f"{parts.get('Stock insuffisant', 0):.1%}",
-        help="Produit-jours où tout le stock a été vendu : la demande dépassait l'offre.",
+        "Sold out during the day",
+        f"{parts.get('Stock shortage', 0):.1%}",
+        help="Product-days where all stock was sold: demand exceeded supply.",
     )
     k[1].metric(
-        "Demande faible",
-        f"{parts.get('Demande faible', 0):.1%}",
-        help="Produit-jours avec du stock mais aucune vente.",
+        "Low demand",
+        f"{parts.get('Low demand', 0):.1%}",
+        help="Product-days with stock but no sales.",
     )
     k[2].metric(
-        "Rupture",
-        f"{parts.get('Pas de stock', 0):.1%}",
-        help="Stock 0 le matin. Sous-estimé : un produit absent n'a pas de ligne.",
+        "Out of stock",
+        f"{parts.get('No stock', 0):.1%}",
+        help="Stock 0 in the morning. Underestimated: a missing product has no row.",
     )
     k[3].metric(
-        "Ventes moyennes par jour",
+        "Average sales per day",
         f"{d['ventes'].sum() / max(jours_ouverts, 1):,.0f}",
-        help="Ventes divisées par le nombre de jours avec données (les jours manquants ne comptent pas).",
+        help="Sales divided by the number of days with data (missing days are not counted).",
     )
 
-    st.markdown("**Évolution par semaine** : part des produit-jours dans chaque diagnostic")
+    st.markdown("**Weekly trend**: share of product-days in each diagnosis")
     sem = (
         d.groupby([pd.Grouper(key="snapshot_date", freq="W-MON", label="left"), "diag"])
         .size()
@@ -174,61 +214,61 @@ def _render_vue_ensemble(state: dict) -> None:
     echelle = alt.Scale(domain=list(COULEURS), range=list(COULEURS.values()))
     ligne = alt.Chart(sem).mark_line(strokeWidth=2).encode(
         x=alt.X("snapshot_date:T", title=None),
-        y=alt.Y("part:Q", title="Part des produit-jours", axis=alt.Axis(format="%")),
+        y=alt.Y("part:Q", title="Share of product-days", axis=alt.Axis(format="%")),
         color=alt.Color("diag:N", title=None, scale=echelle, legend=alt.Legend(orient="bottom")),
         tooltip=[
-            alt.Tooltip("snapshot_date:T", title="Semaine du", format="%d/%m/%Y"),
-            alt.Tooltip("diag:N", title="Diagnostic"),
-            alt.Tooltip("part:Q", title="Part", format=".1%"),
+            alt.Tooltip("snapshot_date:T", title="Week of", format="%d/%m/%Y"),
+            alt.Tooltip("diag:N", title="Diagnosis"),
+            alt.Tooltip("part:Q", title="Share", format=".1%"),
         ],
     ).properties(height=280)
     st.altair_chart(ligne, width="stretch")
 
-    st.markdown("**Par catégorie** : où manque-t-on le plus de stock ?")
+    st.markdown("**By category**: where is stock most often short?")
     pc = d.groupby(["category", "diag"]).size().rename("n").reset_index()
     pc["part"] = pc["n"] / pc.groupby("category")["n"].transform("sum")
     pc["ordre"] = pc["diag"].map({lib: i for i, lib in enumerate(COULEURS)})
-    ordre = pc[pc["diag"] == "Stock insuffisant"].sort_values("part", ascending=False)["category"].tolist()
+    ordre = pc[pc["diag"] == "Stock shortage"].sort_values("part", ascending=False)["category"].tolist()
     barres = alt.Chart(pc).mark_bar(stroke="white", strokeWidth=2).encode(
         y=alt.Y("category:N", sort=ordre, title=None, axis=alt.Axis(labelLimit=220)),
-        x=alt.X("part:Q", stack="normalize", title="Part des produit-jours", axis=alt.Axis(format="%")),
+        x=alt.X("part:Q", stack="normalize", title="Share of product-days", axis=alt.Axis(format="%")),
         color=alt.Color("diag:N", title=None, scale=echelle, legend=alt.Legend(orient="bottom")),
         order=alt.Order("ordre:Q"),
         tooltip=[
-            alt.Tooltip("category:N", title="Catégorie"),
-            alt.Tooltip("diag:N", title="Diagnostic"),
-            alt.Tooltip("part:Q", title="Part", format=".1%"),
-            alt.Tooltip("n:Q", title="Produit-jours", format=","),
+            alt.Tooltip("category:N", title="Category"),
+            alt.Tooltip("diag:N", title="Diagnosis"),
+            alt.Tooltip("part:Q", title="Share", format=".1%"),
+            alt.Tooltip("n:Q", title="Product-days", format=","),
         ],
     ).properties(height=alt.Step(30))
     st.altair_chart(barres, width="stretch")
 
 
 def _render_historique_produit(state: dict) -> None:
-    """Onglet 2 WS1 : suivi jour par jour d'un produit dans un magasin."""
+    """WS1 tab 2: day-by-day history of a product in a store."""
     d, cal = state["d"], state["cal"]
-    st.subheader("Qu'est-ce qui était sur l'app, jour par jour ?")
-    st.caption("Périmètre Workstream 1 — Historique stock du matin vs ventes par produit et magasin (`shop_branch`).")
+    st.subheader("What was on the app, day by day?")
+    st.caption("Workstream 1 scope — morning stock vs sales history per product and store (`shop_branch`).")
     top = d.groupby(["ean_code", "product_name"])["ventes"].sum().sort_values(ascending=False).reset_index()
     if top.empty:
-        st.info("Aucun produit pour ces filtres.")
+        st.info("No product for these filters.")
         return
 
     c1, c2 = st.columns([2, 1])
     choix = c1.selectbox(
-        "Produit (classés par ventes)",
+        "Product (sorted by sales)",
         top.index,
         key="ws1_produit",
         format_func=lambda i: f"{top.loc[i, 'product_name']} — {top.loc[i, 'ean_code']}",
     )
     ean = top.loc[choix, "ean_code"]
     mags_prod = d.loc[d["ean_code"] == ean, "shop_branch"].value_counts().index.tolist()
-    mag = c2.selectbox("Magasin", mags_prod, key="ws1_magasin_prod")
+    mag = c2.selectbox("Store", mags_prod, key="ws1_magasin_prod")
 
     h = d[(d["ean_code"] == ean) & (d["shop_branch"] == mag)].set_index("snapshot_date")
     debut_p, fin_p = h.index.min().date(), h.index.max().date()
     fenetre = st.slider(
-        "Jours affichés",
+        "Days shown",
         min_value=debut_p,
         max_value=fin_p,
         format="DD/MM/YYYY",
@@ -240,32 +280,32 @@ def _render_historique_produit(state: dict) -> None:
     jours = jours.join(h[["stock_debut", "ventes", "statut", "douteux"]], on="jour")
     jours["statut"] = np.where(~jours["donnees_presentes"], "pas_de_donnees", jours["statut"])
     jours = jours[jours["statut"].notna()].copy()     # jours où le produit n'était pas en vente : pas de barre
-    jours["Statut"] = jours["statut"].map(LIBELLES_STATUT)
+    jours["Status"] = jours["statut"].map(LIBELLES_STATUT)
     hauteur_gris = max(jours["stock_debut"].max() * 0.15, 1)
     jours["hauteur"] = np.where(jours["statut"] == "pas_de_donnees", hauteur_gris, jours["stock_debut"])
-    jours["alerte"] = np.where(jours["douteux"].fillna(False).astype(bool), "⚠️", "")
+    jours["alerte"] = np.where(jours["douteux"].fillna(False).astype(bool), "!", "")
 
     base = alt.Chart(jours).encode(x=alt.X("jour:T", title=None))
     barres = base.mark_bar(cornerRadiusTopLeft=2, cornerRadiusTopRight=2).encode(
-        y=alt.Y("hauteur:Q", title="Stock du matin (barres) · ventes (◆)"),
+        y=alt.Y("hauteur:Q", title="Morning stock (bars) · sales (◆)"),
         color=alt.Color(
-            "Statut:N",
+            "Status:N",
             scale=alt.Scale(domain=list(LIBELLES_STATUT.values()), range=COULEURS_STATUT),
             legend=alt.Legend(orient="bottom", title=None),
         ),
         tooltip=[
-            alt.Tooltip("jour:T", title="Jour", format="%a %d/%m/%Y"),
-            alt.Tooltip("Statut:N"),
-            alt.Tooltip("stock_debut:Q", title="Stock du matin"),
-            alt.Tooltip("ventes:Q", title="Ventes"),
-            alt.Tooltip("alerte:N", title="Donnée douteuse"),
+            alt.Tooltip("jour:T", title="Day", format="%a %d/%m/%Y"),
+            alt.Tooltip("Status:N"),
+            alt.Tooltip("stock_debut:Q", title="Morning stock"),
+            alt.Tooltip("ventes:Q", title="Sales"),
+            alt.Tooltip("alerte:N", title="Doubtful data"),
         ],
     )
     ventes = base.transform_filter("isValid(datum.ventes)").mark_point(
         shape="diamond", filled=True, size=60, color="#191919", stroke="white", strokeWidth=1
     ).encode(
         y="ventes:Q",
-        tooltip=[alt.Tooltip("jour:T", title="Jour", format="%a %d/%m/%Y"), alt.Tooltip("ventes:Q", title="Ventes")],
+        tooltip=[alt.Tooltip("jour:T", title="Day", format="%a %d/%m/%Y"), alt.Tooltip("ventes:Q", title="Sales")],
     )
     alertes = base.transform_filter("datum.alerte != ''").mark_text(dy=-8, fontSize=12).encode(
         y="hauteur:Q", text="alerte:N"
@@ -274,15 +314,15 @@ def _render_historique_produit(state: dict) -> None:
 
     r = jours["statut"].value_counts()
     st.caption(
-        "Barres = stock du matin, colorées selon le statut · ◆ = ventes du jour · "
-        f"{len(h)} jours en vente · {int(r.get('epuise_dans_la_journee', 0))} jours épuisés · "
-        f"{int(r.get('rupture', 0))} ruptures · {int(r.get('pas_de_donnees', 0))} jours sans données (gris) · "
-        "⚠️ = donnée douteuse. Jour sans barre : le produit n'était pas en vente ce jour-là."
+        "Bars = morning stock, coloured by status · ◆ = sales of the day · "
+        f"{len(h)} days on sale · {int(r.get('epuise_dans_la_journee', 0))} days sold out · "
+        f"{int(r.get('rupture', 0))} out-of-stock days · {int(r.get('pas_de_donnees', 0))} days without data (grey) · "
+        "! = doubtful data. Day without a bar: the product was not on sale that day."
     )
-    with st.expander("Voir le tableau"):
+    with st.expander("Show table"):
         st.dataframe(
-            jours[["jour", "Statut", "stock_debut", "ventes", "alerte"]].rename(
-                columns={"jour": "Jour", "stock_debut": "Stock matin", "ventes": "Ventes", "alerte": "Douteux"}
+            jours[["jour", "Status", "stock_debut", "ventes", "alerte"]].rename(
+                columns={"jour": "Day", "stock_debut": "Morning stock", "ventes": "Sales", "alerte": "Doubtful"}
             ),
             hide_index=True,
             width="stretch",
@@ -290,48 +330,48 @@ def _render_historique_produit(state: dict) -> None:
 
 
 def _render_diagnostic_produit(state: dict) -> None:
-    """Onglet 3 WS1 : diagnostic manque de stock vs demande faible par produit × magasin."""
+    """WS1 tab 3: stock shortage vs low demand diagnosis per product × store."""
     d = state["d"]
-    st.subheader("Pour chaque produit, dans chaque magasin : manque de stock ou demande faible ?")
-    st.caption("Périmètre Workstream 1 — Profilage des couples produit × magasin (≥ 10 jours observés).")
+    st.subheader("For each product, in each store: stock shortage or low demand?")
+    st.caption("Workstream 1 scope — profiling of product × store pairs (≥ 10 observed days).")
     pp = profil_par_produit(d)
     if pp.empty:
-        st.info("Pas assez de données (il faut au moins 10 jours par produit et par magasin).")
+        st.info("Not enough data (at least 10 days per product and store are needed).")
         return
 
-    pp["Profil"] = pp["profil"].map(LIBELLES_PROFIL)
+    pp["Profile"] = pp["profil"].map(LIBELLES_PROFIL)
     k = st.columns(3)
     for col, prof in zip(k, COULEURS_PROFIL):
         col.metric(
-            f"{prof} ({(pp['Profil'] == prof).sum()} produits × magasins)",
-            f"{(pp['Profil'] == prof).mean():.0%} des couples",
+            f"{prof} ({(pp['Profile'] == prof).sum()} products × stores)",
+            f"{(pp['Profile'] == prof).mean():.0%} of pairs",
         )
     nuage = alt.Chart(pp).mark_circle(size=80, opacity=0.85, stroke="white", strokeWidth=1).encode(
         x=alt.X(
             "stock_insuffisant:Q",
-            title="Part des jours épuisé dans la journée →",
+            title="Share of days sold out during the day →",
             axis=alt.Axis(format="%"),
             scale=alt.Scale(domain=[0, 1]),
         ),
         y=alt.Y(
             "demande_faible:Q",
-            title="Part des jours sans vente →",
+            title="Share of days without sales →",
             axis=alt.Axis(format="%"),
             scale=alt.Scale(domain=[0, 1]),
         ),
         color=alt.Color(
-            "Profil:N",
+            "Profile:N",
             scale=alt.Scale(domain=list(COULEURS_PROFIL), range=list(COULEURS_PROFIL.values())),
             legend=alt.Legend(orient="bottom", title=None),
         ),
         tooltip=[
-            alt.Tooltip("product_name:N", title="Produit"),
-            alt.Tooltip("shop_branch:N", title="Magasin"),
-            alt.Tooltip("category:N", title="Catégorie"),
-            alt.Tooltip("Profil:N"),
-            alt.Tooltip("nb_jours:Q", title="Jours observés"),
-            alt.Tooltip("stock_insuffisant:Q", title="Jours épuisé", format=".0%"),
-            alt.Tooltip("demande_faible:Q", title="Jours sans vente", format=".0%"),
+            alt.Tooltip("product_name:N", title="Product"),
+            alt.Tooltip("shop_branch:N", title="Store"),
+            alt.Tooltip("category:N", title="Category"),
+            alt.Tooltip("Profile:N"),
+            alt.Tooltip("nb_jours:Q", title="Observed days"),
+            alt.Tooltip("stock_insuffisant:Q", title="Days sold out", format=".0%"),
+            alt.Tooltip("demande_faible:Q", title="Days without sales", format=".0%"),
         ],
     )
     seuil = alt.Chart(pd.DataFrame({"v": [0.5]}))
@@ -341,19 +381,19 @@ def _render_diagnostic_produit(state: dict) -> None:
     )
     st.altair_chart((nuage + regles).properties(height=420), width="stretch")
     st.caption(
-        "Chaque point = un produit dans un magasin (au moins 10 jours observés). À droite de la ligne : épuisé plus d'un "
-        "jour sur deux → mettre plus de stock. Au-dessus : aucune vente plus d'un jour sur deux → "
-        "réduire le stock ou le prix."
+        "Each dot = one product in one store (at least 10 observed days). Right of the line: sold out more than "
+        "one day in two → add more stock. Above the line: no sales more than one day in two → "
+        "reduce stock or price."
     )
     tableau = (
         pp[[
-            "product_name", "shop_branch", "category", "Profil", "nb_jours",
+            "product_name", "shop_branch", "category", "Profile", "nb_jours",
             "stock_insuffisant", "demande_faible", "part_jours_douteux",
         ]]
         .sort_values("stock_insuffisant", ascending=False)
         .rename(columns={
-            "product_name": "Produit", "shop_branch": "Magasin", "category": "Catégorie", "nb_jours": "Jours",
-            "stock_insuffisant": "Jours épuisé", "demande_faible": "Jours sans vente", "part_jours_douteux": "Jours douteux",
+            "product_name": "Product", "shop_branch": "Store", "category": "Category", "nb_jours": "Days",
+            "stock_insuffisant": "Days sold out", "demande_faible": "Days without sales", "part_jours_douteux": "Doubtful days",
         })
     )
     st.dataframe(
@@ -362,11 +402,11 @@ def _render_diagnostic_produit(state: dict) -> None:
         width="stretch",
         column_config={
             c: st.column_config.ProgressColumn(c, format="percent", min_value=0, max_value=1)
-            for c in ["Jours épuisé", "Jours sans vente", "Jours douteux"]
+            for c in ["Days sold out", "Days without sales", "Doubtful days"]
         },
     )
     st.download_button(
-        "Télécharger le tableau (CSV)",
+        "Download table (CSV)",
         tableau.to_csv(index=False).encode("utf-8"),
         "diagnostic_produits.csv",
         "text/csv",
@@ -375,64 +415,65 @@ def _render_diagnostic_produit(state: dict) -> None:
 
 
 def _render_qualite_donnees(state: dict) -> None:
-    """Onglet 4 WS1 : qualité des snapshots et calendrier des données."""
+    """WS1 tab 4: snapshot quality and data calendar."""
     qualite, cal = state["qualite"], state["cal"]
     nb_douteux, nb_lignes_filtre = state["nb_douteux"], state["nb_lignes_filtre"]
 
-    st.subheader("Peut-on faire confiance aux chiffres ?")
-    st.caption("Périmètre Workstream 1 — Audit de qualité des snapshots et réconciliation avec `pickup_point_orders`.")
+    st.subheader("Can we trust the numbers?")
+    st.caption("Workstream 1 scope — snapshot quality audit and reconciliation with `pickup_point_orders`.")
     v = qualite["validation_pickup"]
     k = st.columns(3)
     k[0].metric(
-        "Ventes confirmées par pickup orders",
+        "Sales confirmed by pickup orders",
         f"{v['part_unites_confirmees']:.1%}",
-        help="Les ventes des snapshots correspondent aux commandes passées sur l'app.",
+        help="Snapshot sales match the orders placed on the app.",
     )
-    k[1].metric("Lignes lot × jour identiques", f"{v['part_lignes_identiques']:.1%}")
-    k[2].metric("Lignes douteuses (filtres actuels)", f"{nb_douteux / max(nb_lignes_filtre, 1):.1%}")
+    k[1].metric("Identical batch × day rows", f"{v['part_lignes_identiques']:.1%}")
+    k[2].metric("Doubtful rows (current filters)", f"{nb_douteux / max(nb_lignes_filtre, 1):.1%}")
 
     gauche, droite = st.columns(2)
     with gauche:
-        st.markdown("**Problèmes détectés et traitement**")
+        st.markdown("**Detected issues and handling**")
         pb = pd.DataFrame(qualite["problemes"])
+        pb["probleme"], pb["traitement"] = pb["probleme"].map(_en), pb["traitement"].map(_en)
         st.dataframe(
-            pb.rename(columns={"probleme": "Problème", "lignes": "Lignes", "traitement": "Traitement"}),
+            pb.rename(columns={"probleme": "Issue", "lignes": "Rows", "traitement": "Handling"}),
             hide_index=True,
             width="stretch",
         )
     with droite:
-        st.markdown("**Effet de la correction des catégories** (nombre de lignes)")
+        st.markdown("**Effect of the category correction** (number of rows)")
         ef = pd.DataFrame(qualite["effet_categories"])
         ef_long = ef.melt(id_vars="categorie", value_vars=["avant", "apres"], var_name="moment", value_name="lignes")
-        ef_long["moment"] = ef_long["moment"].map({"avant": "Avant correction", "apres": "Après correction"})
+        ef_long["moment"] = ef_long["moment"].map({"avant": "Before correction", "apres": "After correction"})
         st.altair_chart(
             alt.Chart(ef_long).mark_bar(cornerRadiusEnd=4, height=14).encode(
                 y=alt.Y("categorie:N", title=None, axis=alt.Axis(labelLimit=200)),
-                yOffset=alt.YOffset("moment:N", sort=["Avant correction", "Après correction"]),
-                x=alt.X("lignes:Q", title="Lignes"),
+                yOffset=alt.YOffset("moment:N", sort=["Before correction", "After correction"]),
+                x=alt.X("lignes:Q", title="Rows"),
                 color=alt.Color(
                     "moment:N",
-                    scale=alt.Scale(domain=["Avant correction", "Après correction"], range=["#9c9c9c", "#257de0"]),
+                    scale=alt.Scale(domain=["Before correction", "After correction"], range=["#9c9c9c", "#257de0"]),
                     legend=alt.Legend(orient="bottom", title=None),
                 ),
                 tooltip=[
-                    alt.Tooltip("categorie:N", title="Catégorie"),
+                    alt.Tooltip("categorie:N", title="Category"),
                     alt.Tooltip("moment:N", title=" "),
-                    alt.Tooltip("lignes:Q", title="Lignes", format=","),
+                    alt.Tooltip("lignes:Q", title="Rows", format=","),
                 ],
             ).properties(height=alt.Step(16)),
             width="stretch",
         )
 
-    st.markdown("**Calendrier des données** : chaque case = un jour (gris = aucun snapshot)")
+    st.markdown("**Data calendar**: each cell = one day (grey = no snapshot)")
     c = cal.copy()
     c["semaine"] = c["jour"] - pd.to_timedelta(c["jour"].dt.dayofweek, unit="D")
     c["jour_semaine"] = c["jour"].dt.dayofweek.map(dict(enumerate(JOURS)))
-    c["Données"] = np.where(c["donnees_presentes"], "Présentes", "Absentes")
+    c["Data"] = np.where(c["donnees_presentes"], "Present", "Missing")
     tooltip_cal = [
-        alt.Tooltip("jour:T", format="%a %d/%m/%Y", title="Jour"),
-        alt.Tooltip("Données:N"),
-        alt.Tooltip("nb_lignes:Q", title="Lignes", format=","),
+        alt.Tooltip("jour:T", format="%a %d/%m/%Y", title="Day"),
+        alt.Tooltip("Data:N"),
+        alt.Tooltip("nb_lignes:Q", title="Rows", format=","),
     ]
     present = alt.Chart(c[c["donnees_presentes"]]).mark_rect(stroke="white", strokeWidth=1).encode(
         x=alt.X(
@@ -441,7 +482,7 @@ def _render_qualite_donnees(state: dict) -> None:
             axis=alt.Axis(format="%d/%m/%y", labelAngle=0, labelOverlap="greedy"),
         ),
         y=alt.Y("jour_semaine:N", sort=JOURS, title=None),
-        color=alt.Color("nb_lignes:Q", title="Lignes ce jour", scale=alt.Scale(scheme="blues")),
+        color=alt.Color("nb_lignes:Q", title="Rows this day", scale=alt.Scale(scheme="blues")),
         tooltip=tooltip_cal,
     )
     absent = alt.Chart(c[~c["donnees_presentes"]]).mark_rect(color="#c4c4c4", stroke="white", strokeWidth=1).encode(
@@ -449,13 +490,13 @@ def _render_qualite_donnees(state: dict) -> None:
     )
     st.altair_chart((present + absent).properties(height=190), width="stretch")
     st.caption(
-        f"{int((~cal['donnees_presentes']).sum())} jours sans aucune donnée. Ils ne sont jamais comptés "
-        "comme des jours sans vente ni comme des ruptures."
+        f"{int((~cal['donnees_presentes']).sum())} days without any data. They are never counted "
+        "as days without sales or as out-of-stock days."
     )
 
 
 def render_ws1_tabs(tabs: list, state: dict | None) -> None:
-    """Rend les 4 onglets Workstream 1 avec garde commune si les exports sont absents."""
+    """Render the 4 Workstream 1 tabs, with a shared guard when exports are missing."""
     renderers = [
         _render_vue_ensemble,
         _render_historique_produit,

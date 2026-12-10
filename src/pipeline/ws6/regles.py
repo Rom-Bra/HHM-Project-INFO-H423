@@ -114,6 +114,37 @@ def construire_paniers(lignes: pd.DataFrame, exclure_suspects: bool = False) -> 
     return p
 
 
+def resume_qualite(lignes: pd.DataFrame) -> dict:
+    """Chiffres de qualité pour le dashboard : flags WS6 et constats sur les EAN / noms."""
+    n = len(lignes)
+    flags = [
+        ("flag_quantite_nulle", "Quantity ≤ 0", "Not counted as a purchase"),
+        ("flag_expired_dlc", "Use-by date (DLC) passed", "Kept & flagged"),
+        ("flag_ddm_depassee", "Best-before date (DDM) passed > 90 days", "Kept & flagged"),
+        ("flag_quantite_aberrante", "Outlier quantity (> 99.9th pct of category)", "Kept & flagged"),
+        ("flag_date_incoherente", "Pickup before order date (whole order)", "Kept & flagged"),
+        ("flag_nom_incoherent", "Order name very different from snapshot name (< 30 %)", "Kept & flagged"),
+    ]
+    table = [{"flag": f, "label": lib, "lignes": int(lignes[f].sum()), "pct": round(100 * float(lignes[f].mean()), 2),
+              "traitement": t} for f, lib, t in flags if f in lignes]
+    interne = lignes["ean_code"].astype(str).map(code_interne)
+    std = lignes.loc[~interne, ["ean_code", "product_name"]].dropna()
+    noms_par_ean = std.drop_duplicates().groupby("ean_code").size()
+    multi = noms_par_ean[noms_par_ean > 1].index
+    return {
+        "lignes": n,
+        "flags": table,
+        "pct_suspects": round(100 * float(lignes["flag_suspect_ws6"].mean()), 2),
+        "ean_plusieurs_noms": int(len(multi)),
+        "pct_lignes_ean_plusieurs_noms": round(100 * float(std["ean_code"].isin(multi).sum() / n), 1),
+        "codes_internes": int(lignes.loc[interne, "ean_code"].nunique()),
+        "pct_lignes_codes_internes": round(100 * float(interne.mean()), 1),
+        "source_nom": {k: round(100 * v, 1) for k, v in lignes["source_nom"].value_counts(normalize=True).items()},
+        "noms_bruts": int(lignes["product_name"].nunique()),
+        "produits": int(lignes["produit"].nunique()),
+    }
+
+
 # ------------------------------------------------------------------ 2) règles
 def calculer_regles(df: pd.DataFrame, niveau: str, min_paniers: int | None = None,
                     min_clients: int = MIN_CLIENTS) -> pd.DataFrame:

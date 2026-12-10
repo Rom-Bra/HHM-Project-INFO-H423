@@ -12,8 +12,8 @@ WS5_ABSENT_MSG = (
     "and `ws5_meta.json` from `Workstream5-CustomerBehaviour.ipynb` to enable this tab."
 )
 WS5_TAB_LABELS = [
-    " Customers & Churn",
-    " Pickup Points",
+    "Customers & Churn",
+    "Pickup Points",
 ]
 
 SEGMENT_COLORS = {
