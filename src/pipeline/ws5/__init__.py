@@ -1,4 +1,4 @@
-"""Workstream 5 package exposing cleaning, features, segmentation, churn, next-purchase, and reporting."""
+"""Workstream 5 package exposing features, segmentation, churn, next-purchase, and reporting."""
 
 from .churn import (
     CHURN_FEATURE_COLS,
@@ -9,7 +9,6 @@ from .churn import (
     score_churn_risk,
     train_and_evaluate_churn,
 )
-from .cleaning import clean_customer_orders
 from .features import build_customer_features, compute_adaptive_churn_window
 from .next_purchase import (
     NEXT_ITEM_FEAT_COLS,
@@ -49,7 +48,6 @@ __all__ = [
     "build_customer_features",
     "build_marketing_table",
     "build_transaction_baskets",
-    "clean_customer_orders",
     "compute_adaptive_churn_window",
     "compute_concept_availability",
     "evaluate_kmeans_k",

@@ -120,4 +120,4 @@ def load_ws1_downstream_inputs(
         .reset_index(drop=True)
     )
     ref_propre = nettoyer_ref(pd.read_parquet(ref_path), propre)
-    return dispo_cats, ref_propre, "ws1_cleaning.nettoyer() + nettoyer_ref() (WS1)"
+    return dispo_cats, ref_propre, "ws1.nettoyer() + nettoyer_ref() (WS1)"

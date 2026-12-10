@@ -28,6 +28,14 @@ class NextPurchaseEvalResult:
     holdout_predictions: pd.DataFrame
 
 
+def _apply_canonical_level(work: pd.DataFrame, source_df: pd.DataFrame, level: str) -> pd.DataFrame:
+    if level == "product_concept_clean" and "product_concept_canon" in source_df.columns:
+        work[level] = source_df["product_concept_canon"]
+    else:
+        work[level] = unifier(work[level])
+    return work.dropna(subset=[level])
+
+
 def build_transaction_baskets(
     orders_clean: pd.DataFrame,
     level: str = "product_concept_clean",
@@ -38,11 +46,7 @@ def build_transaction_baskets(
     """Create boolean basket × item matrix (optionally enriched with customer segment tags) for FP-Growth."""
     work = orders_clean[["order_id", "user_id", level]].copy()
     if normalize_items:
-        if level == "product_concept_clean" and "product_concept_canon" in orders_clean.columns:
-            work[level] = orders_clean["product_concept_canon"]
-        else:
-            work[level] = unifier(work[level])
-        work = work.dropna(subset=[level])
+        work = _apply_canonical_level(work, orders_clean, level)
 
     top_items = work[level].value_counts().head(top_n).index.tolist()
     sub = work[work[level].isin(top_items)].drop_duplicates(subset=["order_id", level])
@@ -390,11 +394,7 @@ def predict_current_next_purchases(
     work = orders_clean.copy()
     use_ws6 = regles_ws6 is not None and not regles_ws6.empty
     if use_ws6:
-        if level == "product_concept_clean" and "product_concept_canon" in work.columns:
-            work[level] = work["product_concept_canon"]
-        else:
-            work[level] = unifier(work[level])
-        work = work.dropna(subset=[level])
+        work = _apply_canonical_level(work, work, level)
 
     max_date = work["order_date"].max()
     top_items = work[level].value_counts().head(top_n_items).index.tolist()

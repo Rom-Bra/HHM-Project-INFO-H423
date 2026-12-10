@@ -10,7 +10,7 @@ Projet de Data Mining (INFO-H423, ULB) pour **Happy Hours Market (HHM)** couvran
 - `src/pipeline/` : pipeline unifié Dagster et modules métiers réutilisables :
   - `paths.py` : résolution automatique des dossiers (`Data/Raw` ou `Data/Project Data-20261203` → `Data/Cleaned data`)
   - `ws1/` & `ws1_assets.py` : modules WS1 organisés par domaine (`normalization.py`, `snapshots.py`, `reference.py`, `orders.py`, `validation.py`)
-  - `ws5/` & `ws5_assets.py` : modules WS5 organisés par étape (`cleaning.py`, `features.py`, `segmentation.py`, `churn.py`, `next_purchase.py`, `reporting.py`)
+  - `ws5/` & `ws5_assets.py` : modules WS5 organisés par étape (`features.py`, `segmentation.py`, `churn.py`, `next_purchase.py`, `reporting.py`)
   - `ws6/` & `ws6_assets.py` : modules WS6 organisés par étape (`baskets.py`, `mining.py`, `validation.py`)
   - `definitions.py` : point d'entrée unifié Dagster (WS1 + WS5 + WS6, 28 assets)
 - `src/dashboard/` : dashboard Streamlit multi-onglets (`app.py`, `ws1.py`, `ws5.py`, `ws6.py`)

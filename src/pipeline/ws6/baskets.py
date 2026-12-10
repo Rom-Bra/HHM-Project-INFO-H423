@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import pandas as pd
 
-from ..ws1 import DDM_JOURS_MAX, SEUIL_EXTREME, unifier
+from ..ws1 import unifier
+from ..ws1.orders import _add_order_quality_flags
 
 NIVEAUX = ["produit", "concept", "categorie"]
 SEUILS = {"produit": 30, "concept": 30, "categorie": 30}   # nb minimum de commandes contenant la paire
@@ -12,9 +13,17 @@ MIN_CLIENTS = 10                                           # nb minimum de clien
 LIFT_FORT = 1.5                                            # règle forte : lift >= 1,5 ...
 CONF_MIN = 0.10                                            # ... et confiance >= 10 %
 
+_REQUIRED_WS1_FLAGS = {
+    "flag_quantite_nulle",
+    "flag_date_incoherente",
+    "flag_ddm_suspecte",
+    "flag_quantite_aberrante",
+    "flag_suspect_ws6",
+}
+
 
 def preparer_lignes(clean_orders: pd.DataFrame) -> pd.DataFrame:
-    """Ajoute les 3 niveaux et les flags propres au WS6 (réutilise les colonnes WS1 si présentes)."""
+    """Ajoute les 3 niveaux et les flags WS6 en réutilisant directement les colonnes WS1."""
     d = clean_orders.copy()
     # Niveau produit : le NOM normalisé, pas l'EAN. Un EAN a toujours un seul nom, mais un même produit
     # pesé (steak tartare, cabillaud…) a souvent plusieurs EAN (poids/prix codé dedans) : on les regroupe.
@@ -25,27 +34,9 @@ def preparer_lignes(clean_orders: pd.DataFrame) -> pd.DataFrame:
     )
     d["categorie"] = d["category_canon"] if "category_canon" in d.columns else unifier(d["category"])
 
-    if "flag_quantite_nulle" not in d.columns:
-        d["flag_quantite_nulle"] = d["quantity"] <= 0
-    if "flag_date_incoherente" not in d.columns:
-        retrait_avant = d["pick_up_date"] < d["order_date"]
-        d["flag_date_incoherente"] = retrait_avant.groupby(d["order_id"]).transform("any")
-    if "flag_ddm_suspecte" in d.columns:
-        d["flag_ddm_depassee"] = d["flag_ddm_suspecte"]
-    elif "flag_ddm_depassee" not in d.columns:
-        d["flag_ddm_depassee"] = (d["date_type"] == "DDM") & (
-            (d["order_date"] - d["expiry_date_norm"]).dt.days > DDM_JOURS_MAX
-        )
-    if "flag_quantite_aberrante" not in d.columns:
-        seuil_q = d.groupby("categorie")["quantity"].transform(lambda q: q.quantile(SEUIL_EXTREME))
-        d["flag_quantite_aberrante"] = d["quantity"] > seuil_q
-    if "flag_suspect_ws6" not in d.columns:
-        d["flag_suspect_ws6"] = (
-            d["flag_expired_dlc"]
-            | d["flag_ddm_depassee"]
-            | d["flag_quantite_aberrante"]
-            | d["flag_date_incoherente"]
-        )
+    if not _REQUIRED_WS1_FLAGS.issubset(d.columns):
+        d = _add_order_quality_flags(d)
+    d["flag_ddm_depassee"] = d["flag_ddm_suspecte"]
     return d
 
 
